@@ -1,0 +1,275 @@
+package app.gymcel.domain
+
+import kotlinx.serialization.Serializable
+import kotlin.random.Random
+
+/** Keys of the values a set can carry. Strength sets use WEIGHT/REPS/RPE, cardio sets MIN/PACE/LEVEL. */
+@Serializable
+enum class FieldKey { WEIGHT, REPS, RPE, MIN, PACE, LEVEL }
+
+@Serializable
+data class SetValues(
+    val weight: Double? = null,
+    val reps: Double? = null,
+    val rpe: Double? = null,
+    val min: Double? = null,
+    val pace: Double? = null,
+    val level: Double? = null,
+) {
+    operator fun get(k: FieldKey): Double? = when (k) {
+        FieldKey.WEIGHT -> weight
+        FieldKey.REPS -> reps
+        FieldKey.RPE -> rpe
+        FieldKey.MIN -> min
+        FieldKey.PACE -> pace
+        FieldKey.LEVEL -> level
+    }
+
+    fun with(k: FieldKey, v: Double?): SetValues = when (k) {
+        FieldKey.WEIGHT -> copy(weight = v)
+        FieldKey.REPS -> copy(reps = v)
+        FieldKey.RPE -> copy(rpe = v)
+        FieldKey.MIN -> copy(min = v)
+        FieldKey.PACE -> copy(pace = v)
+        FieldKey.LEVEL -> copy(level = v)
+    }
+}
+
+@Serializable
+enum class Effort { OFF, RPE, RIR, BOTH }
+
+@Serializable
+enum class WeightUnit { KG, LB }
+
+@Serializable
+enum class Screen { HOME, ROUTINES, EXERCISES, HISTORY, PROFILE, HIST_DETAIL, EDIT, ACTIVE, SUMMARY }
+
+// ---------- Routines ----------
+
+@Serializable
+data class PlanSet(val id: String = newId(), val v: SetValues = SetValues(), override val side: Side? = null) : Sided<PlanSet> {
+    override fun sided(side: Side?, fresh: Boolean) = copy(id = if (fresh) newId() else id, side = side)
+}
+
+@Serializable
+data class PlanExercise(
+    val key: String = newId(),
+    val exId: String,
+    val rest: Int = DEFAULT_REST,
+    val sets: List<PlanSet> = emptyList(),
+    /** Unilateral: every set is logged per side (see [Side]). */
+    val uni: Boolean = false,
+)
+
+@Serializable
+data class Routine(val id: String = newId(), val name: String, val exercises: List<PlanExercise> = emptyList())
+
+// ---------- History ----------
+
+@Serializable
+data class HistSet(
+    val id: String = newId(),
+    val v: SetValues = SetValues(),
+    val done: Boolean = true,
+    val note: String = "",
+    override val side: Side? = null,
+) : Sided<HistSet> {
+    override fun sided(side: Side?, fresh: Boolean) = copy(id = if (fresh) newId() else id, side = side)
+}
+
+@Serializable
+data class HistExercise(
+    val key: String = newId(),
+    val exId: String,
+    val rest: Int? = null,
+    val skipped: Boolean = false,
+    val sets: List<HistSet> = emptyList(),
+    /** Unilateral: every set is logged per side (see [Side]). */
+    val uni: Boolean = false,
+)
+
+@Serializable
+data class HistoryEntry(
+    val id: String = newId(),
+    val name: String,
+    /** Wall-clock time the workout belongs to (start of the original session). */
+    val dateMs: Long,
+    val durSec: Long,
+    val sets: Int,
+    val vol: Long,
+    val kcal: Int,
+    val exercises: List<HistExercise> = emptyList(),
+)
+
+// ---------- Active workout ----------
+
+@Serializable
+data class ActiveSet(
+    val id: String = newId(),
+    val v: SetValues = SetValues(),
+    /** Raw text the user typed per field; overrides the ghosted previous value when the set is logged. */
+    val inp: Map<FieldKey, String> = emptyMap(),
+    val done: Boolean = false,
+    val doneAt: Long = 0,
+    val note: String = "",
+    val prev: SetValues? = null,
+    override val side: Side? = null,
+) : Sided<ActiveSet> {
+    override fun sided(side: Side?, fresh: Boolean) = copy(id = if (fresh) newId() else id, side = side)
+}
+
+@Serializable
+data class ActiveExercise(
+    val key: String = newId(),
+    val exId: String,
+    val rest: Int = DEFAULT_REST,
+    val skipped: Boolean = false,
+    val sets: List<ActiveSet> = emptyList(),
+    /** Unilateral: every set is logged per side (see [Side]). */
+    val uni: Boolean = false,
+)
+
+@Serializable
+data class ActiveWorkout(
+    val workoutId: String? = null,
+    val name: String = "Workout",
+    val start: Long,
+    val histId: String? = null,
+    val histDate: Long? = null,
+    val exercises: List<ActiveExercise> = emptyList(),
+    val focus: String? = null,
+    val sel: Int = 0,
+)
+
+@Serializable
+data class RestTimer(val end: Long, val total: Int, val done: Boolean = false)
+
+// ---------- Draft (create / edit) ----------
+
+@Serializable
+data class DraftSet(
+    val id: String = newId(),
+    val raw: Map<FieldKey, String> = emptyMap(),
+    /** Values of fields that aren't shown with the current settings, preserved on save. */
+    val orig: SetValues = SetValues(),
+    override val side: Side? = null,
+) : Sided<DraftSet> {
+    override fun sided(side: Side?, fresh: Boolean) = copy(id = if (fresh) newId() else id, side = side)
+}
+
+@Serializable
+data class DraftExercise(val key: String = newId(), val exId: String, val rest: Int = DEFAULT_REST, val sets: List<DraftSet> = emptyList(), val uni: Boolean = false)
+
+@Serializable
+data class Draft(val id: String? = null, val name: String = "", val exercises: List<DraftExercise> = emptyList())
+
+// ---------- Persisted slices ----------
+
+@Serializable
+data class Settings(
+    val effort: Effort = Effort.RPE,
+    val unit: WeightUnit = WeightUnit.KG,
+    val weightKg: Double = 80.0,
+    val heightCm: Int = 178,
+)
+
+@Serializable
+data class LibraryData(
+    val version: Int = 1,
+    val workouts: List<Routine> = emptyList(),
+    val defaultId: String? = null,
+    val settings: Settings = Settings(),
+    val custom: List<CustomExercise> = emptyList(),
+)
+
+/** An exercise the user created (or imported with a friend's routine). Deleting only archives it, so history keeps its name. */
+@Serializable
+data class CustomExercise(
+    val id: String,
+    val name: String,
+    val muscle: String,
+    val eq: String,
+    val cal: CalKind? = null,
+    val archived: Boolean = false,
+)
+
+@Serializable
+data class HistoryData(val version: Int = 1, val entries: List<HistoryEntry> = emptyList())
+
+@Serializable
+data class SessionData(
+    val version: Int = 1,
+    val screen: Screen = Screen.HOME,
+    val back: Screen = Screen.HOME,
+    val active: ActiveWorkout? = null,
+    val rest: RestTimer? = null,
+    val draft: Draft? = null,
+    val saveBack: Boolean = true,
+    val endedAt: Long? = null,
+    val histId: String? = null,
+)
+
+// ---------- Transient UI state (not persisted) ----------
+
+enum class SheetMode { DRAFT, ACTIVE, SWAP }
+
+data class SheetState(val mode: SheetMode, val key: String? = null)
+
+sealed interface ConfirmAction {
+    data class StartWorkout(val src: StartSource) : ConfirmAction
+    data class SaveHistoryAsRoutine(val histId: String, val name: String) : ConfirmAction
+    data class RestoreRoutine(val histId: String, val routineId: String) : ConfirmAction
+    data class ContinueHistory(val histId: String) : ConfirmAction
+    data class DeleteRoutine(val routineId: String) : ConfirmAction
+    data class DeleteHistory(val histId: String) : ConfirmAction
+    data class DeleteExercise(val id: String) : ConfirmAction
+}
+
+data class Confirm(val title: String, val body: String, val ok: String, val action: ConfirmAction)
+
+data class Toast(val text: String, val id: Long)
+
+/** The create / edit exercise form. [addTo] is set when it was opened from the add-exercise sheet. */
+data class ExForm(
+    val editId: String? = null,
+    val name: String = "",
+    val muscle: String = "Chest",
+    val eq: String = "Barbell",
+    val cardio: Boolean = false,
+    val cal: CalKind = CalKind.RUN,
+    val addTo: SheetMode? = null,
+)
+
+data class ImportState(val text: String = "", val preview: SharedRoutine? = null, val error: String? = null)
+
+data class UiState(
+    val drawer: Boolean = false,
+    val chooser: Boolean = false,
+    val sheet: SheetState? = null,
+    val q: String = "",
+    val muscle: String = "All",
+    val menu: String? = null,
+    val confirm: Confirm? = null,
+    val toast: Toast? = null,
+    val launching: Boolean = false,
+    val sumT0: Long? = null,
+    val exForm: ExForm? = null,
+    val share: String? = null,
+    val importing: ImportState? = null,
+    val exQ: String = "",
+    val exMuscle: String = "All",
+)
+
+data class AppState(
+    val library: LibraryData = LibraryData(),
+    val history: HistoryData = HistoryData(),
+    val session: SessionData = SessionData(),
+    val ui: UiState = UiState(),
+)
+
+const val DEFAULT_REST = 120
+
+fun newId(): String {
+    val chars = "abcdefghijklmnopqrstuvwxyz0123456789"
+    return buildString(12) { repeat(12) { append(chars[Random.nextInt(chars.length)]) } }
+}
