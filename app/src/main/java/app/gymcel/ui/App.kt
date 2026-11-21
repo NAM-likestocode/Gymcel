@@ -9,6 +9,19 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.dp
+import app.gymcel.R
+import kotlinx.coroutines.delay
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.runtime.LaunchedEffect
@@ -49,6 +62,7 @@ fun GymcelRoot(store: Store, onExit: () -> Unit) {
                 }
             }
         }
+        ToastBar(s, d)
         if (s.ui.chooser) ChooserSheet(s, d)
         if (s.ui.sheet != null) LibrarySheet(s, d)
         if (s.ui.exForm != null) ExerciseFormSheet(s, d)
@@ -56,5 +70,27 @@ fun GymcelRoot(store: Store, onExit: () -> Unit) {
         if (s.ui.importing != null) ImportSheet(s, d)
         if (s.ui.confirm != null) ConfirmDialog(s, d)
         Drawer(s, d)
+    }
+}
+
+/** Short notice at the top of whatever screen is showing. */
+@Composable
+private fun androidx.compose.foundation.layout.BoxScope.ToastBar(s: app.gymcel.domain.AppState, d: Dispatch) {
+    val toast = s.ui.toast ?: return
+    LaunchedEffect(toast.id) {
+        delay(if (toast.routines) 3200 else 6000)
+        d { Logic.clearToast(it, toast.id) }
+    }
+    Row(
+        Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(start = 20.dp, end = 20.dp, top = 58.dp).rise(durationMs = 350)
+            .shadow(30.dp, R10, ambientColor = Color.Black, spotColor = Color.Black)
+            .fillMaxWidth().background(C.tint, R10).border(line(C.accentDeep), R10).padding(horizontal = 14.dp, vertical = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Ph(R.drawable.ph_check_circle_fill, 18.dp, C.accent2)
+        Text(toast.text, Modifier.weight(1f), style = ts(14, C.accent4))
+        if (toast.routines) Tap({ d { Logic.go(it, Screen.ROUTINES) } }, Modifier.height(30.dp), RoundedCornerShape(6.dp), pressed = C.tintPress) {
+            Text("View", Modifier.padding(horizontal = 10.dp), style = ts(13, C.accent3, W5))
+        }
     }
 }

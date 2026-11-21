@@ -28,6 +28,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.clickable
+import app.gymcel.domain.Progress
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.shadow
@@ -71,6 +74,7 @@ fun HistDetailScreen(s: AppState, d: Dispatch) {
     val match = Logic.matchRoutine(s, hh)
     val unit = unitLabel(s.library.settings.unit)
     val st = s.library.settings
+    val progress = remember(s.history, hh.id) { hh.exercises.map { it.exId }.distinct().associateWith { Progress.of(s, it, currentHistId = hh.id) } }
 
     Box(Modifier.fillMaxSize().enter()) {
         Column(Modifier.fillMaxSize()) {
@@ -99,10 +103,10 @@ fun HistDetailScreen(s: AppState, d: Dispatch) {
                 }
                 item(key = "tiles") {
                     Tiles(
-                        listOf(
+                        listOfNotNull(
                             "Duration" to hms(hh.durSec.toDouble()), "Sets" to hh.sets.toString(),
-                            "Volume · $unit" to (if (hh.vol > 0) thousands(hh.vol) else "—"), "Calories" to (if (hh.kcal > 0) "≈ ${hh.kcal}" else "—"),
-                        ), valSize = 19, vpad = 10,
+                            if (hh.vol > 0) "Volume · $unit" to thousands(hh.vol) else null, if (hh.kcal > 0) "Calories" to "≈ ${hh.kcal}" else null,
+                        ), valSize = 19, vpad = 10, onTap = { i -> if (i == 0) ({ d { Logic.openDurEdit(it) } }) else null },
                     )
                 }
                 items(hh.exercises, key = { it.key }) { e ->
@@ -111,13 +115,21 @@ fun HistDetailScreen(s: AppState, d: Dispatch) {
                     val dn = countSets(e.sets, { it.side }) { it.done }
                     val nums = setNumbers(e.sets.map { it.side })
                     val kc = if (c) e.sets.sumOf { kcalOf(e.exId, it.v, st.weightKg, st.heightCm) } else 0
+                    val pr = progress[e.exId]
+                    val tappable = pr != null && pr.points.isNotEmpty()
+                    val logged = !e.skipped && e.sets.any { it.done }
                     Column(
-                        Modifier.fillMaxWidth().background(C.card2, R14).border(line(C.line2), R14).padding(14.dp),
+                        Modifier.fillMaxWidth().clip(R14).background(C.card2, R14).border(line(C.line2), R14)
+                            .then(if (tappable) Modifier.clickable { d { Logic.openExStats(it, e.exId) } } else Modifier).padding(14.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text(byId(e.exId).name, Modifier.weight(1f).alignByBaseline(), style = ts(16, C.text, W5))
-                            Text(if (e.skipped) "Skipped" else "$dn sets" + (if (e.uni) " · L/R" else "") + (if (c) " · ≈ $kc kcal" else ""), Modifier.alignByBaseline(), style = ts(12, C.muted), maxLines = 1)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(byId(e.exId).name, style = ts(16, C.text, W5))
+                                Text(if (e.skipped) "Skipped" else "$dn sets" + (if (e.uni) " · L/R" else "") + (if (c) " · ≈ $kc kcal" else ""), style = ts(12, C.muted), maxLines = 1)
+                            }
+                            if (logged && pr != null && pr.currentPoint != null) DeltaChip(Progress.delta(pr), unit)
+                            if (tappable) Ph(R.drawable.ph_caret_right, 14.dp, C.faint)
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text("SET", Modifier.width(if (e.uni) 34.dp else 28.dp), style = ts(10.5, C.dim, W5, 0.06.em))
@@ -149,24 +161,31 @@ fun HistDetailScreen(s: AppState, d: Dispatch) {
                 SecondaryButton("Repeat now", R.drawable.ph_play_fill, Modifier.weight(1f)) { d { Logic.requestStart(it, StartSource.FromHistory(hh.id), now()) } }
             }
         }
-        val toast = s.ui.toast
-        if (toast != null) {
-            LaunchedEffect(toast.id) {
-                delay(3200)
-                d { Logic.clearToast(it, toast.id) }
+        if (s.ui.exStats != null) ExStatsSheet(s, d)
+        if (s.ui.durEdit != null) DurationSheet(s, d)
+    }
+}
+
+/** Fixes the length of a saved workout, e.g. one that was left running. */
+@Composable
+fun DurationSheet(s: AppState, d: Dispatch) {
+    val v = s.ui.durEdit ?: return
+    Sheet("Workout duration", { d { Logic.closeDurEdit(it) } }, null, 0.7f, closeButton = false) {
+        Column(Modifier.padding(start = 20.dp, end = 20.dp, top = 4.dp, bottom = bottomGap()), verticalArrangement = Arrangement.spacedBy(18.dp)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.Bottom) {
+                Text("${v / 3600}", Modifier.alignByBaseline(), style = ts(44, C.text, W5, tnum = true))
+                Text(" h  ", Modifier.alignByBaseline(), style = ts(18, C.muted, W5))
+                Text((v % 3600 / 60).toString().padStart(2, '0'), Modifier.alignByBaseline(), style = ts(44, C.text, W5, tnum = true))
+                Text(" min", Modifier.alignByBaseline(), style = ts(18, C.muted, W5))
             }
-            Row(
-                Modifier.align(Alignment.TopCenter).padding(start = 20.dp, end = 20.dp, top = 58.dp).rise(durationMs = 350)
-                    .shadow(30.dp, R10, ambientColor = androidx.compose.ui.graphics.Color.Black, spotColor = androidx.compose.ui.graphics.Color.Black)
-                    .fillMaxWidth().background(C.tint, R10).border(line(C.accentDeep), R10).padding(horizontal = 14.dp, vertical = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Ph(R.drawable.ph_check_circle_fill, 18.dp, C.accent2)
-                Text(toast.text, Modifier.weight(1f), style = ts(14, C.accent4))
-                Tap({ d { Logic.go(it, Screen.ROUTINES) } }, Modifier.height(30.dp), RoundedCornerShape(6.dp), pressed = C.tintPress) {
-                    Text("View", Modifier.padding(horizontal = 10.dp), style = ts(13, C.accent3, W5))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf("−1 h" to -3600L, "−5 min" to -300L, "+5 min" to 300L, "+1 h" to 3600L).forEach { (l, dv) ->
+                    Tap({ d { Logic.durEditAdj(it, dv) } }, Modifier.weight(1f).height(44.dp), R8, C.card, C.line2, line()) {
+                        Text(l, style = ts(14, C.text2, W5, tnum = true))
+                    }
                 }
             }
+            PrimaryButton("Save", null, { d { Logic.saveDurEdit(it) } })
         }
     }
 }
@@ -188,17 +207,28 @@ fun SecondaryButton(text: String, icon: Int, modifier: Modifier = Modifier, onCl
 }
 
 @Composable
-fun Tiles(tiles: List<Pair<String, String>>, valSize: Int, vpad: Int, tileModifier: @Composable (Int) -> Modifier = { Modifier }) {
+fun Tiles(
+    tiles: List<Pair<String, String>>, valSize: Int, vpad: Int,
+    tileModifier: @Composable (Int) -> Modifier = { Modifier },
+    onTap: (Int) -> (() -> Unit)? = { null },
+) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        tiles.chunked(2).forEachIndexed { r, row ->
+        val per = if (tiles.size == 3) 3 else 2
+        tiles.chunked(per).forEachIndexed { r, row ->
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 row.forEachIndexed { c, (label, value) ->
+                    val tap = onTap(r * per + c)
                     Column(
-                        tileModifier(r * 2 + c).weight(1f).background(C.card, R12).border(line(), R12).padding(horizontal = 14.dp, vertical = vpad.dp),
+                        tileModifier(r * per + c).weight(1f).clip(R12).background(C.card, R12).border(line(), R12)
+                            .then(if (tap != null) Modifier.clickable(onClick = tap) else Modifier)
+                            .padding(horizontal = 14.dp, vertical = vpad.dp),
                         verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
-                        Text(label, style = ts(12, C.muted))
-                        Text(value, style = ts(valSize, C.text, W5, tnum = true), maxLines = 1)
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text(label, Modifier.weight(1f, fill = false), style = ts(12, C.muted), maxLines = 1)
+                            if (tap != null) Ph(R.drawable.ph_pencil_simple, 11.dp, C.dim)
+                        }
+                        FitText(value, style = ts(valSize, C.text, W5, tnum = true), minSize = 12f)
                     }
                 }
             }

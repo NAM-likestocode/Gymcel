@@ -38,6 +38,20 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Velocity
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.shadow
@@ -69,26 +83,84 @@ fun Scrim(color: Color, onClick: () -> Unit, alpha: Float = 1f) {
 }
 
 /** Bottom sheet chrome: scrim, slide-up panel, grab handle, title row with close button. */
+/**
+ * Bottom sheet chrome: scrim, slide-up panel, grab handle, title row. Pull it down (by the header, or from
+ * the content once it's scrolled to the top) to close it. [closeButton] adds an explicit × as well.
+ */
 @Composable
-fun Sheet(title: String, onClose: () -> Unit, fixedFraction: Float?, maxFraction: Float, content: @Composable ColumnScope.() -> Unit) {
+fun Sheet(
+    title: String,
+    onClose: () -> Unit,
+    fixedFraction: Float?,
+    maxFraction: Float,
+    closeButton: Boolean = true,
+    content: @Composable ColumnScope.() -> Unit,
+) {
     val h = LocalConfiguration.current.screenHeightDp.dp
     val p = remember { Animatable(0f) }
     LaunchedEffect(Unit) { p.animateTo(1f, tween(300, easing = EaseOut)) }
+    val drag = remember { Animatable(0f) }
+    var panelH by remember { mutableFloatStateOf(1f) }
+    val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
+    val closeAt = with(density) { 110.dp.toPx() }
+    val flingAt = with(density) { 900.dp.toPx() }
+    fun settle(velocity: Float) {
+        scope.launch {
+            if (drag.value > closeAt || (velocity > flingAt && drag.value > 0f)) {
+                drag.animateTo(panelH, tween(200, easing = EaseOut))
+                onClose()
+            } else drag.animateTo(0f, tween(220, easing = EaseOut))
+        }
+    }
+    fun pull(dy: Float) { scope.launch { drag.snapTo((drag.value + dy).coerceAtLeast(0f)) } }
+    // Lets the scrolling content hand an overscroll at its top to the sheet, and take it back on the way up.
+    val nested = remember {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (available.y < 0 && drag.value > 0f) {
+                    val used = maxOf(available.y, -drag.value)
+                    pull(used)
+                    return Offset(0f, used)
+                }
+                return Offset.Zero
+            }
+            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                if (available.y > 0 && source == NestedScrollSource.UserInput) {
+                    pull(available.y)
+                    return Offset(0f, available.y)
+                }
+                return Offset.Zero
+            }
+            override suspend fun onPreFling(available: Velocity): Velocity {
+                if (drag.value > 0f) {
+                    settle(available.y)
+                    return available
+                }
+                return Velocity.Zero
+            }
+        }
+    }
+    val headerDrag = rememberDraggableState { pull(it) }
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
-        Scrim(C.scrim, onClose, p.value)
+        Scrim(C.scrim, onClose, p.value * (1f - (drag.value / panelH).coerceIn(0f, 1f)))
         Column(
             Modifier.fillMaxWidth()
                 .then(if (fixedFraction != null) Modifier.height(h * fixedFraction) else Modifier)
                 .heightIn(max = h * maxFraction)
-                .graphicsLayer { translationY = (1 - p.value) * size.height }
+                .onSizeChanged { panelH = it.height.toFloat().coerceAtLeast(1f) }
+                .graphicsLayer { translationY = (1 - p.value) * size.height + drag.value }
                 .imePadding()
                 .background(C.card2, TopSheet).border(line(), TopSheet)
-                .clickable(remember { MutableInteractionSource() }, null) {},
+                .clickable(remember { MutableInteractionSource() }, null) {}
+                .nestedScroll(nested),
         ) {
-            Box(Modifier.align(Alignment.CenterHorizontally).padding(top = 8.dp, bottom = 4.dp).width(36.dp).height(4.dp).background(C.faint, RoundedCornerShape(2.dp)))
-            Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 6.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(title, Modifier.weight(1f), style = ts(20, C.text, W5, (-0.01).em))
-                Tap(onClose, Modifier.size(34.dp), CircleShape, C.line2, C.line, label = "Close") { Ph(R.drawable.ph_x, 15.dp, C.text2) }
+            Column(Modifier.fillMaxWidth().draggable(headerDrag, Orientation.Vertical, onDragStopped = { v -> settle(v) })) {
+                Box(Modifier.align(Alignment.CenterHorizontally).padding(top = 8.dp, bottom = 4.dp).width(36.dp).height(4.dp).background(C.faint, RoundedCornerShape(2.dp)))
+                Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 6.dp, bottom = 10.dp).heightIn(min = 34.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(title, Modifier.weight(1f), style = ts(20, C.text, W5, (-0.01).em))
+                    if (closeButton) Tap(onClose, Modifier.size(34.dp), CircleShape, C.line2, C.line, label = "Close") { Ph(R.drawable.ph_x, 15.dp, C.text2) }
+                }
             }
             content()
         }

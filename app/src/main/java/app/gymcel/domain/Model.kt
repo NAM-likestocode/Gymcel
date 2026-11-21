@@ -227,7 +227,8 @@ sealed interface ConfirmAction {
 
 data class Confirm(val title: String, val body: String, val ok: String, val action: ConfirmAction)
 
-data class Toast(val text: String, val id: Long)
+/** A short notice. [routines] adds a "View" button that opens Routines. */
+data class Toast(val text: String, val id: Long, val routines: Boolean = false)
 
 /** The create / edit exercise form. [addTo] is set when it was opened from the add-exercise sheet. */
 data class ExForm(
@@ -258,6 +259,10 @@ data class UiState(
     val importing: ImportState? = null,
     val exQ: String = "",
     val exMuscle: String = "All",
+    /** Exercise whose progress chart is open on the summary screen. */
+    val exStats: String? = null,
+    /** Duration (seconds) being edited for the history entry on screen. */
+    val durEdit: Long? = null,
 )
 
 data class AppState(

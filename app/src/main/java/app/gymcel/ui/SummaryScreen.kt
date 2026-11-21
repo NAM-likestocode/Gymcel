@@ -28,6 +28,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.style.TextAlign
@@ -40,6 +41,8 @@ import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import app.gymcel.domain.AppState
 import app.gymcel.domain.Logic
+import app.gymcel.domain.Progress
+import app.gymcel.R
 import app.gymcel.domain.Logic.fieldsOf
 import app.gymcel.domain.Screen
 import app.gymcel.domain.WeightUnit
@@ -75,7 +78,7 @@ fun SummaryScreen(s: AppState, d: Dispatch) {
         }
     }
     val k = p.value
-    val dur = (end - a.start) / 1000.0
+    val dur = Logic.durationSec(a.start, end).toDouble()
     val changed = Logic.summaryChanged(s)
 
     Box(Modifier.fillMaxSize()) {
@@ -90,16 +93,14 @@ fun SummaryScreen(s: AppState, d: Dispatch) {
                     ContinueButton { d { Logic.continueWorkout(it) } }
                 }
             }
-            Tiles(
-                listOf(
-                    "Duration" to hms(dur * k),
-                    "Sets" to (st.sets * k).roundToInt().toString(),
-                    "Volume · $unit" to (if (st.vol > 0) thousands((st.vol * k).roundToLong()) else "—"),
-                    "Calories" to (if (st.kcal > 0) "≈ ${(st.kcal * k).roundToInt()}" else "—"),
-                ),
-                valSize = 22, vpad = 12, tileModifier = { i -> Modifier.rise(100 + i * 70) },
-            )
-            Column {
+            SummaryStats(dur * k, (st.sets * k).roundToInt(), st.vol, k, st.kcal, Progress.lastVolume(s, a), unit)
+            val progress = remember(s.history, a) { a.exercises.map { it.exId }.distinct().associateWith { Progress.of(s, it, a) } }
+            val ups = progress.values.mapNotNull(Progress::delta).count { deltaText(it, unit).second == 1 }
+            Column(Modifier.rise(380)) {
+                Row(Modifier.padding(bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("EXERCISES", Modifier.weight(1f), style = Eyebrow)
+                    if (ups > 0) Text("$ups up from last time", style = ts(11, C.accent2, W5, 0.02.em))
+                }
                 a.exercises.forEachIndexed { i, e ->
                     val nm = byId(e.exId).name
                     val ds = e.sets.filter { it.done }
@@ -119,12 +120,23 @@ fun SummaryScreen(s: AppState, d: Dispatch) {
                             "${ds.size} sets · top ${prevText(s, top.v.weight, top.v.reps, top.v.rpe)}"
                         }
                     }
-                    Row(
-                        Modifier.rise(450 + i * 80, 450).fillMaxWidth().underline().padding(vertical = 12.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    val pr = progress[e.exId]
+                    val logged = !e.skipped && ds.isNotEmpty()
+                    val tappable = pr != null && pr.points.isNotEmpty()
+                    TapRow(
+                        { if (tappable) d { Logic.openExStats(it, e.exId) } }, Modifier.rise(450 + i * 80, 450).fillMaxWidth().underline(),
+                        RoundedCornerShape(0.dp), pressed = if (tappable) C.card2 else null, gap = 10.dp, horizontal = Arrangement.spacedBy(10.dp),
+                        label = if (tappable) "$nm progress" else null,
                     ) {
-                        Text(nm, Modifier.weight(1f).alignByBaseline(), style = ts(15, C.text, W5))
-                        Text(lineText, Modifier.alignByBaseline(), style = ts(13, C.muted, tnum = true).copy(textAlign = TextAlign.End))
+                        Column(Modifier.weight(1f).padding(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Text(nm, style = ts(15, C.text, W5), maxLines = 1, ellipsis = true)
+                            Text(lineText, style = ts(13, C.muted, tnum = true))
+                        }
+                        if (logged && pr != null && pr.currentPoint != null) Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Sparkline(pr.points.takeLast(8).map { pr.value(it) })
+                            DeltaChip(Progress.delta(pr), unit)
+                        }
+                        if (tappable) Ph(R.drawable.ph_caret_right, 14.dp, C.faint)
                     }
                 }
             }
@@ -168,6 +180,56 @@ fun SummaryScreen(s: AppState, d: Dispatch) {
         BottomBar(top = 24.dp) {
             Tap({ d { Logic.doneSummary(it, now()) } }, Modifier.fillMaxWidth().height(50.dp), R8, C.primaryBg, C.tintPress, line(C.accent)) {
                 Text("Done", style = ts(15, C.accent4, W5))
+            }
+        }
+        if (s.ui.exStats != null) ExStatsSheet(s, d)
+    }
+}
+
+/** Volume as the headline (calories if there's no lifting), then duration and sets. Empty values are left out. */
+@Composable
+private fun SummaryStats(durSec: Double, sets: Int, vol: Long, k: Float, kcal: Int, lastVol: Long?, unit: String) {
+    val small = buildList {
+        add("Duration" to hms(durSec))
+        add("Sets" to sets.toString())
+        if (vol > 0 && kcal > 0) add("Calories" to "≈ ${(kcal * k).roundToInt()}")
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (vol > 0 || kcal > 0) {
+            val isVol = vol > 0
+            Column(
+                Modifier.rise(100).fillMaxWidth().background(Brush.linearGradient(listOf(C.tint, C.card)), R14).border(line(C.accentDeep), R14)
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(if (isVol) "Total volume" else "Calories", style = ts(12, C.accent3))
+                Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(if (isVol) thousands((vol * k).roundToLong()) else "≈ ${(kcal * k).roundToInt()}", Modifier.alignByBaseline(), style = ts(34, C.text, W5, (-0.015).em, tnum = true), maxLines = 1)
+                    Text(if (isVol) unit else "kcal", Modifier.alignByBaseline(), style = ts(15, C.muted, W5))
+                }
+                if (isVol && lastVol != null) {
+                    val diff = vol - lastVol
+                    val txt = when {
+                        diff > 0 -> "+${thousands(diff)} $unit more than last time"
+                        diff < 0 -> "${thousands(-diff)} $unit less than last time"
+                        else -> "Same as last time"
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        if (diff != 0L) Ph(if (diff > 0) R.drawable.ph_arrow_up else R.drawable.ph_arrow_down, 12.dp, if (diff > 0) C.accent2 else C.muted)
+                        Text(txt, style = ts(13, if (diff > 0) C.accent2 else C.muted, W5, tnum = true))
+                    }
+                }
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            small.forEachIndexed { i, (label, value) ->
+                Column(
+                    Modifier.rise(170 + i * 70).weight(1f).background(C.card, R12).border(line(), R12).padding(horizontal = 14.dp, vertical = 11.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text(label, style = ts(12, C.muted))
+                    Text(value, style = ts(20, C.text, W5, tnum = true), maxLines = 1)
+                }
             }
         }
     }

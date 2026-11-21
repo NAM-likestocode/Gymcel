@@ -61,14 +61,14 @@ object Logic {
             else -> true
         }
         if (!possible) return s
-        return s.session { copy(screen = screen) }.ui { copy(drawer = false, menu = null, toast = null) }
+        return s.session { copy(screen = screen) }.ui { copy(drawer = false, menu = null, toast = null, exStats = null, durEdit = null) }
     }
 
     fun openDrawer(s: AppState, open: Boolean) = s.ui { copy(drawer = open) }
 
     fun openHistDetail(s: AppState, histId: String): AppState {
         if (s.history.entries.none { it.id == histId }) return s
-        return s.session { copy(screen = Screen.HIST_DETAIL, histId = histId) }.ui { copy(toast = null) }
+        return s.session { copy(screen = Screen.HIST_DETAIL, histId = histId) }.ui { copy(toast = null, exStats = null) }
     }
 
     /** System back. Returns null when the app should be left (i.e. we're on Home with nothing open). */
@@ -79,6 +79,8 @@ object Logic {
             u.exForm != null -> s.ui { copy(exForm = null) }
             u.importing != null -> s.ui { copy(importing = null) }
             u.share != null -> s.ui { copy(share = null) }
+            u.durEdit != null -> s.ui { copy(durEdit = null) }
+            u.exStats != null -> s.ui { copy(exStats = null) }
             u.sheet != null -> closeSheet(s)
             u.chooser -> s.ui { copy(chooser = false) }
             u.drawer -> s.ui { copy(drawer = false) }
@@ -427,6 +429,7 @@ object Logic {
 
     /** Advances time-driven state. Returns the same instance when nothing changed. */
     fun tick(s: AppState, now: Long): AppState {
+        autoFinish(s, now)?.let { return it }
         val r = s.session.rest ?: return s
         return when {
             !r.done && now >= r.end -> s.session { copy(rest = r.copy(done = true)) }
@@ -647,10 +650,61 @@ object Logic {
 
     fun continueWorkout(s: AppState): AppState {
         if (s.session.active == null) return go(s, Screen.HOME)
-        return s.session { copy(screen = Screen.ACTIVE, endedAt = null) }.ui { copy(sumT0 = null) }
+        return s.session { copy(screen = Screen.ACTIVE, endedAt = null) }.ui { copy(sumT0 = null, exStats = null) }
     }
 
+    fun openExStats(s: AppState, exId: String) = s.ui { copy(exStats = exId) }
+    fun closeExStats(s: AppState) = s.ui { copy(exStats = null) }
+
     fun toggleSaveBack(s: AppState) = s.session { copy(saveBack = !saveBack) }
+
+    /** Seconds from [start] to [end]; a workout over [AUTO_FINISH_MS] was left running and counts as [AUTO_DURATION_SEC]. */
+    fun durationSec(start: Long, end: Long): Long {
+        val ms = max(0L, end - start)
+        return if (ms > AUTO_FINISH_MS) AUTO_DURATION_SEC else ms / 1000
+    }
+
+    /**
+     * A workout left running for over 5 hours (or a summary left open that long) is finished on its own:
+     * saved with a 2 hour duration, or dropped if nothing was logged. Routines aren't touched.
+     * Returns null when nothing needs to happen.
+     */
+    fun autoFinish(s: AppState, now: Long): AppState? {
+        val a = s.session.active ?: return null
+        val ended = s.session.endedAt
+        val stale = if (ended == null) now - a.start > AUTO_FINISH_MS else now - ended > AUTO_FINISH_MS
+        if (!stale) return null
+        val screen = s.session.screen
+        val prepared = s.session { copy(endedAt = ended ?: (a.start + AUTO_DURATION_SEC * 1000), saveBack = false) }
+        val saved = doneSummary(prepared, now).session { copy(saveBack = true) }
+        val kept = saved.history.entries.size > s.history.entries.size || a.histId != null
+        val sheet = s.ui.sheet?.takeIf { it.mode == SheetMode.DRAFT }
+        return saved
+            .session { copy(screen = if (screen == Screen.ACTIVE || screen == Screen.SUMMARY) Screen.HOME else screen) }
+            .ui {
+                copy(sheet = sheet, toast = if (kept) Toast("“${a.name}” was still running, so it was finished and saved. Change its time in History.", now) else toast)
+            }
+    }
+
+    // ---------- editing a saved workout's duration ----------
+
+    fun openDurEdit(s: AppState): AppState {
+        val h = s.history.entries.firstOrNull { it.id == s.session.histId } ?: return s
+        return s.ui { copy(durEdit = h.durSec - h.durSec % 60) }
+    }
+
+    fun durEditAdj(s: AppState, deltaSec: Long): AppState {
+        val v = s.ui.durEdit ?: return s
+        return s.ui { copy(durEdit = (v + deltaSec).coerceIn(60, MAX_DURATION_SEC)) }
+    }
+
+    fun closeDurEdit(s: AppState) = s.ui { copy(durEdit = null) }
+
+    fun saveDurEdit(s: AppState): AppState {
+        val v = s.ui.durEdit ?: return s
+        val id = s.session.histId
+        return s.copy(history = s.history.copy(entries = s.history.entries.map { if (it.id == id) it.copy(durSec = v) else it })).ui { copy(durEdit = null) }
+    }
 
     fun doneSummary(s: AppState, now: Long): AppState {
         val a = s.session.active ?: return go(s, Screen.HOME)
@@ -661,7 +715,7 @@ object Logic {
         val existing = a.histId?.let { id -> s.history.entries.firstOrNull { it.id == id } }
         val hist = HistoryEntry(
             id = existing?.id ?: newId(), name = a.name, dateMs = existing?.dateMs ?: a.histDate ?: a.start,
-            durSec = max(0L, (endedAt - a.start) / 1000), sets = st.sets, vol = st.vol, kcal = st.kcal, exercises = hex,
+            durSec = durationSec(a.start, endedAt), sets = st.sets, vol = st.vol, kcal = st.kcal, exercises = hex,
         )
 
         var lib = s.library
@@ -679,7 +733,7 @@ object Logic {
             library = lib,
             history = s.history.copy(entries = entries),
             session = s.session.copy(screen = Screen.HOME, active = null, rest = null, endedAt = null),
-            ui = s.ui.copy(sumT0 = null, menu = null),
+            ui = s.ui.copy(sumT0 = null, menu = null, exStats = null, durEdit = null),
         )
     }
 
@@ -746,13 +800,13 @@ object Logic {
                 val h = s0.history.entries.firstOrNull { it.id == act.histId } ?: return s0
                 val r = Routine(newId(), act.name, tmpl(h))
                 s0.library { copy(workouts = listOf(r) + workouts, defaultId = defaultId ?: r.id) }
-                    .ui { copy(toast = Toast("Saved “${act.name}” to Routines", now)) }
+                    .ui { copy(toast = Toast("Saved “${act.name}” to Routines", now, routines = true)) }
             }
             is ConfirmAction.RestoreRoutine -> {
                 val h = s0.history.entries.firstOrNull { it.id == act.histId } ?: return s0
                 val m = s0.library.workouts.firstOrNull { it.id == act.routineId } ?: return s0
                 s0.library { copy(workouts = workouts.map { if (it.id == m.id) it.copy(exercises = tmpl(h)) else it }) }
-                    .ui { copy(toast = Toast("“${m.name}” restored to ${fmtDate(h.dateMs, now)}’s version", now)) }
+                    .ui { copy(toast = Toast("“${m.name}” restored to ${fmtDate(h.dateMs, now)}’s version", now, routines = true)) }
             }
             is ConfirmAction.ContinueHistory -> reopen(s0, act.histId, now)
             is ConfirmAction.DeleteHistory -> {
@@ -818,6 +872,9 @@ object Logic {
         return if (out == s) s else out
     }
 
+    const val AUTO_FINISH_MS = 5 * 3600_000L
+    const val AUTO_DURATION_SEC = 2 * 3600L
+    const val MAX_DURATION_SEC = 12 * 3600L
     const val MAX_SETS = 50
     const val MAX_EXERCISES = 60
     const val MAX_INPUT = 12
