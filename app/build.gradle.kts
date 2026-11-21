@@ -14,8 +14,8 @@ android {
         applicationId = "app.gymcel"
         minSdk = 26
         targetSdk = 36
-        versionCode = 5
-        versionName = "1.4"
+        versionCode = 6
+        versionName = "1.5"
     }
 
     // Release key lives outside the repo; keystore.properties points at it (see README).
