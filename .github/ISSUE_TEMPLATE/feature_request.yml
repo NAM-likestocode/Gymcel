@@ -1,0 +1,21 @@
+name: Idea or request
+description: Something you'd like Gymcel to do, or something that takes too many taps.
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would you like?
+      placeholder: "I'd like to be able to…"
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: What would it help you with?
+      description: Knowing the situation in the gym makes it much easier to build the right thing.
+    validations:
+      required: false
+  - type: markdown
+    attributes:
+      value: Gymcel is meant to stay simple, so not every idea gets built. Every one gets read.

@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Question or just want to talk about it
+    url: https://github.com/NAM-likestocode/Gymcel/discussions
+    about: Not sure it's a bug, or want to ask how something works? Start a discussion.

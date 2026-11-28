@@ -1,0 +1,42 @@
+name: Something isn't working
+description: A bug, a crash, wrong numbers, or something that looks off.
+labels: ["bug"]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What did you do, and what went wrong? A screenshot helps a lot.
+      placeholder: "I finished a workout and tapped Done, and then…"
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect instead?
+    validations:
+      required: false
+  - type: dropdown
+    id: often
+    attributes:
+      label: Does it happen every time?
+      options:
+        - Every time
+        - Sometimes
+        - It happened once
+    validations:
+      required: false
+  - type: input
+    id: phone
+    attributes:
+      label: Phone and Android version
+      description: For example "Pixel 8, Android 15". Skip it if you don't know.
+    validations:
+      required: false
+  - type: input
+    id: version
+    attributes:
+      label: Gymcel version
+      description: Your phone's Settings → Apps → Gymcel shows it at the bottom. Skip it if you can't find it.
+    validations:
+      required: false
