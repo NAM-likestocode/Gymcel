@@ -249,10 +249,11 @@ class LogicTest {
         assertEquals(Screen.HISTORY, s.session.screen)
     }
 
-    @Test fun deletingTheDefaultRoutineClearsIt() {
+    @Test fun deletingTheStarredRoutineClearsItsStar() {
         var s = Logic.editRoutine(fresh(), "w1")
         s = Logic.confirmOk(Logic.askDeleteRoutine(s), t0)
-        assertNull(s.library.defaultId)
+        assertTrue(s.library.starred.isEmpty())
+        assertTrue(Logic.pressWorkout(Logic.go(s, Screen.HOME)).ui.chooser) // nothing starred: pick one
         assertEquals(3, s.library.workouts.size)
         assertEquals(Screen.ROUTINES, s.session.screen)
         s = Logic.pressWorkout(Logic.go(s, Screen.HOME))
@@ -303,11 +304,83 @@ class LogicTest {
 
     @Test fun sanitizeRepairsDanglingState() {
         val broken = AppState(
-            library = demoLibrary().copy(defaultId = "gone"),
+            library = demoLibrary().copy(starred = listOf("gone", "w2")),
             session = app.gymcel.domain.SessionData(screen = Screen.ACTIVE, active = null),
         )
         val s = Logic.sanitize(broken)
         assertEquals(Screen.HOME, s.session.screen)
-        assertNull(s.library.defaultId)
+        assertEquals(listOf("w2"), s.library.starred)
+        // A save from before several routines could be starred had a single "default".
+        val old = Logic.sanitize(AppState(library = demoLibrary().copy(starred = emptyList(), defaultId = "w3")))
+        assertEquals(listOf("w3"), old.library.starred)
+        assertNull(old.library.defaultId)
+    }
+
+    private fun did(s: AppState, id: String, at: Long): AppState {
+        val x = Logic.complete(Logic.requestStart(s, StartSource.FromRoutine(id), at), at + 1000)
+        return Logic.doneSummary(Logic.finish(x, at + 2000), at + 3000)
+    }
+
+    @Test fun starredRoutinesLineUpWithTheNextOneOnTop() {
+        val day = 86_400_000L
+        var s = Logic.toggleStar(Logic.toggleStar(fresh(), "w2"), "w3") // push, pull, legs
+        assertEquals(listOf("w1", "w2", "w3"), Logic.homeRoutines(s).map { it.id })
+        assertNull(Logic.lastRoutine(s))
+        s = did(s, "w1", t0)
+        // Push is done: pull and legs move up, push is the last one.
+        assertEquals(listOf("w2", "w3", "w1"), Logic.homeRoutines(s).map { it.id })
+        assertEquals("w1", Logic.lastRoutine(s)!!.id)
+        assertEquals("w2", Logic.defaultRoutine(s)!!.id)
+        s = did(did(s, "w2", t0 + day), "w3", t0 + 2 * day)
+        assertEquals(listOf("w1", "w2", "w3"), Logic.homeRoutines(s).map { it.id })
+        assertEquals("w3", Logic.lastRoutine(s)!!.id)
+        // Switched off, they stay in the order of the routine list.
+        s = did(Logic.setHomeNextFirst(s, false), "w1", t0 + 3 * day)
+        assertEquals(listOf("w1", "w2", "w3"), Logic.homeRoutines(s).map { it.id })
+        // Tapping one on the home screen starts that one, whatever is next in line.
+        s = Logic.launchComplete(Logic.pressRoutine(s, "w3"), t0 + 4 * day)
+        assertEquals("Legs", s.session.active!!.name)
+        // Unstarring takes it off the home screen.
+        assertEquals(listOf("w1", "w3"), Logic.homeRoutines(Logic.toggleStar(s, "w2")).map { it.id })
+    }
+
+    @Test fun discardingThrowsTheWorkoutAway() {
+        var s = Logic.complete(started(), t0 + 1000)
+        val routines = s.library.workouts
+        s = Logic.askDiscard(s)
+        assertNotNull(Logic.confirmCancel(s).session.active) // changed your mind
+        s = Logic.confirmOk(s, t0 + 2000)
+        assertNull(s.session.active)
+        assertTrue(s.history.entries.isEmpty())
+        assertEquals(Screen.HOME, s.session.screen)
+        assertEquals(routines, s.library.workouts)
+        // A reopened workout keeps the version that was saved.
+        s = did(fresh(), "w1", t0)
+        val saved = s.history.entries.single()
+        s = Logic.reopen(s, saved.id, t0 + 10_000)
+        s = Logic.confirmOk(Logic.askDiscard(Logic.complete(s, t0 + 11_000)), t0 + 12_000)
+        assertEquals(saved, s.history.entries.single())
+    }
+
+    @Test fun savedWorkoutCanMoveToAnotherDay() {
+        val day = 86_400_000L
+        var s = did(did(fresh(), "w1", t0), "w2", t0 + day)
+        val push = s.history.entries.first { it.name == "Push Day" }
+        s = Logic.openHistDetail(s, push.id)
+        val midnight = t0 - t0 % day
+        s = Logic.setHistDate(s, midnight + 3 * day, midnight)
+        val moved = s.history.entries.first { it.id == push.id }
+        assertEquals(t0 + 3 * day, moved.dateMs) // same time of day, three days on
+        assertEquals(push.id, s.history.entries.first().id) // and it's the newest entry now
+    }
+
+    @Test fun recentlyDoneExercisesComeFirstWhenAdding() {
+        var s = did(fresh(), "w2", t0) // pull day: deadlift, pull-up, row, curl
+        s = Logic.openSheet(Logic.requestStart(s, StartSource.FromRoutine("w1"), t0 + 10_000), SheetMode.ACTIVE)
+        assertEquals(listOf("deadlift", "pullup", "row", "curl"), Logic.sheetItems(s).take(4).map { it.id })
+        assertTrue("bench" in Logic.sheetTaken(s))
+        // Once one of them is in the workout it goes back to its usual place.
+        s = Logic.openSheet(Logic.pickFromSheet(s, "deadlift"), SheetMode.ACTIVE)
+        assertEquals(listOf("pullup", "row", "curl"), Logic.sheetItems(s).take(3).map { it.id })
     }
 }

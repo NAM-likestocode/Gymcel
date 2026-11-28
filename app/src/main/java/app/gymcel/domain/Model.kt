@@ -169,12 +169,17 @@ data class Draft(val id: String? = null, val name: String = "", val exercises: L
 
 @Serializable
 data class Settings(
-    val effort: Effort = Effort.RPE,
+    /** Off for new installs: most people log weight and reps and nothing else. */
+    val effort: Effort = Effort.OFF,
     val unit: WeightUnit = WeightUnit.KG,
     val weightKg: Double = 80.0,
     val heightCm: Int = 178,
     /** Which side of a unilateral exercise is done first. */
     val firstSide: Side = Side.L,
+    /** Home with several starred routines: the one not done for the longest comes first. */
+    val homeNextFirst: Boolean = true,
+    /** Home with several starred routines: the one done most recently is marked "Last". */
+    val homeShowLast: Boolean = true,
 )
 
 /** Both sides, the one done first first. */
@@ -184,7 +189,10 @@ fun Settings.sideOrder() = listOf(firstSide, firstSide.other())
 data class LibraryData(
     val version: Int = 1,
     val workouts: List<Routine> = emptyList(),
+    /** Older saves starred a single routine; [Logic.sanitize] moves it into [starred]. */
     val defaultId: String? = null,
+    /** Routines shown on the home screen. One starts straight from "Workout?", several are listed to pick from. */
+    val starred: List<String> = emptyList(),
     val settings: Settings = Settings(),
     val custom: List<CustomExercise> = emptyList(),
 )
@@ -198,6 +206,8 @@ data class CustomExercise(
     val eq: String,
     val cal: CalKind? = null,
     val archived: Boolean = false,
+    /** Done one side at a time by default. */
+    val uni: Boolean = false,
 )
 
 /** Everything worth keeping, as one file the user can save somewhere and bring back later. */
@@ -235,6 +245,7 @@ sealed interface ConfirmAction {
     data class DeleteExercise(val id: String) : ConfirmAction
     /** Saves the finished workout; [updateRoutine] also makes the routine match it (or creates one). */
     data class Finish(val updateRoutine: Boolean) : ConfirmAction
+    data object DiscardWorkout : ConfirmAction
     data class ConvertUnit(val unit: WeightUnit) : ConfirmAction
     data class RestoreBackup(val backup: BackupFile) : ConfirmAction
 }
@@ -254,6 +265,7 @@ data class ExForm(
     val cardio: Boolean = false,
     val cal: CalKind = CalKind.RUN,
     val addTo: SheetMode? = null,
+    val uni: Boolean = false,
 )
 
 data class ImportState(val text: String = "", val preview: SharedRoutine? = null, val error: String? = null)
@@ -268,6 +280,8 @@ data class UiState(
     val confirm: Confirm? = null,
     val toast: Toast? = null,
     val launching: Boolean = false,
+    /** The starred routine picked on the home screen; null starts the next one in line. */
+    val launchId: String? = null,
     val sumT0: Long? = null,
     val exForm: ExForm? = null,
     val share: String? = null,

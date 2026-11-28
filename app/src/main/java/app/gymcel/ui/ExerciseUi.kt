@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -65,7 +66,11 @@ fun ExercisesScreen(s: AppState, d: Dispatch) {
                     CreateRow(s.ui.exQ.trim()) { d { Logic.openExForm(it, null, s.ui.exQ) } }
                 }
                 items(items, key = { it.id }) { l ->
-                    ExerciseRow(l, trailing = if (l.custom) R.drawable.ph_pencil_simple else null, onClick = if (l.custom) ({ d { Logic.editExercise(it, l.id) } }) else null)
+                    // Tapping shows how the exercise has gone; your own ones have a pencil to change them.
+                    ExerciseRow(
+                        l, trailing = if (l.custom) R.drawable.ph_pencil_simple else null,
+                        onTrailing = if (l.custom) ({ d { Logic.editExercise(it, l.id) } }) else null, trailingLabel = "Edit ${l.name}",
+                    ) { d { Logic.openExStats(it, l.id) } }
                 }
                 if (items.isEmpty()) item(key = "none") {
                     Text(if (s.ui.exMuscle == "Mine") "You haven’t made any exercises yet." else "No exercises match.", Modifier.padding(horizontal = 8.dp, vertical = 20.dp), style = ts(13, C.muted))
@@ -73,21 +78,24 @@ fun ExercisesScreen(s: AppState, d: Dispatch) {
             }
         }
         BottomBar { PrimaryButton("Create exercise", R.drawable.ph_plus, { d { Logic.openExForm(it, null) } }) }
+        if (s.ui.exStats != null) ExStatsSheet(s, d)
     }
 }
 
 @Composable
-fun ExerciseRow(l: LibEx, trailing: Int?, onClick: (() -> Unit)?) {
+fun ExerciseRow(l: LibEx, trailing: Int?, note: String? = null, onTrailing: (() -> Unit)? = null, trailingLabel: String? = null, onClick: (() -> Unit)?) {
     val body: @Composable () -> Unit = {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f).padding(start = 8.dp, top = 11.dp, bottom = 11.dp), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(l.name, Modifier.weight(1f, fill = false), style = ts(15, C.text, W5), maxLines = 1, ellipsis = true)
                     if (l.custom) Badge("Mine", C.line2, C.text3)
+                    if (note != null) Badge(note, C.tint, C.accent3)
                 }
                 Text("${l.muscle} · ${l.eq}", style = ts(12, C.muted), maxLines = 1, ellipsis = true)
             }
-            if (trailing != null) Ph(trailing, 16.dp, C.accent2, Modifier.padding(end = 8.dp))
+            if (trailing != null && onTrailing != null) Tap(onTrailing, Modifier.size(44.dp), R8, pressed = C.tintPress, label = trailingLabel) { Ph(trailing, 16.dp, C.accent2) }
+            else if (trailing != null) Ph(trailing, 16.dp, C.accent2, Modifier.padding(end = 8.dp))
         }
     }
     if (onClick != null) Tap(onClick, Modifier.fillMaxWidth(), R8, pressed = C.tint) { body() } else body()
@@ -178,6 +186,10 @@ fun ExerciseFormSheet(s: AppState, d: Dispatch) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("EQUIPMENT", style = Eyebrow)
                     ChipFlow(CUSTOM_EQUIPMENT, f.eq) { q -> d { Logic.exForm(it) { x -> x.copy(eq = q) } } }
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("SIDES", style = Eyebrow)
+                    Segmented(listOf(false to "Both at once", true to "One side at a time"), f.uni) { u -> d { Logic.exForm(it) { x -> x.copy(uni = u) } } }
                 }
             }
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {

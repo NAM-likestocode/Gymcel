@@ -50,7 +50,38 @@ object Logic {
 
     fun liveActive(s: AppState): ActiveWorkout? = s.session.active?.takeIf { s.session.screen != Screen.SUMMARY }
 
-    fun defaultRoutine(s: AppState): Routine? = s.library.workouts.firstOrNull { it.id == s.library.defaultId }
+    // ---------- starred routines (home screen) ----------
+
+    /** When a routine was last done, going by the name of saved workouts; null if never. */
+    private fun lastDone(s: AppState, r: Routine): Long? = s.history.entries.filter { it.name == r.name }.maxOfOrNull { it.dateMs }
+
+    /**
+     * The starred routines as the home screen lists them: with "next on top" the one not done for the
+     * longest comes first (never done before anything else), otherwise in the order of the routine list.
+     */
+    fun homeRoutines(s: AppState): List<Routine> {
+        val stars = s.library.workouts.filter { it.id in s.library.starred }
+        return if (s.library.settings.homeNextFirst) stars.sortedBy { lastDone(s, it) ?: Long.MIN_VALUE } else stars
+    }
+
+    /** The starred routine done most recently (the one to mark "Last"), if any of them was ever done. */
+    fun lastRoutine(s: AppState): Routine? =
+        s.library.workouts.filter { it.id in s.library.starred }.mapNotNull { r -> lastDone(s, r)?.let { r to it } }.maxByOrNull { it.second }?.first
+
+    /** What "Workout?" starts: the starred routine whose turn it is. */
+    fun defaultRoutine(s: AppState): Routine? =
+        s.library.workouts.filter { it.id in s.library.starred }.minByOrNull { lastDone(s, it) ?: Long.MIN_VALUE }
+
+    fun toggleStar(s: AppState, id: String): AppState {
+        if (s.library.workouts.none { it.id == id }) return s
+        return s.library { copy(starred = if (id in starred) starred - id else starred + id) }
+    }
+
+    fun setHomeNextFirst(s: AppState, on: Boolean) = s.library { copy(settings = settings.copy(homeNextFirst = on)) }
+    fun setHomeShowLast(s: AppState, on: Boolean) = s.library { copy(settings = settings.copy(homeShowLast = on)) }
+
+    /** A new routine is starred when nothing else is, so "Workout?" always has something to start. */
+    private fun LibraryData.starIfNone(id: String) = if (starred.any { st -> workouts.any { it.id == st } }) this else copy(starred = listOf(id))
 
     // ---------- navigation ----------
 
@@ -151,7 +182,6 @@ object Logic {
     fun setWeightKg(s: AppState, kg: Double) =
         if (!kg.isFinite()) s else s.library { copy(settings = settings.copy(weightKg = kg.coerceIn(30.0, 300.0))) }
     fun setHeightCm(s: AppState, cm: Int) = s.library { copy(settings = settings.copy(heightCm = cm.coerceIn(120, 230))) }
-    fun setDefault(s: AppState, id: String) = if (s.library.workouts.any { it.id == id }) s.library { copy(defaultId = id) } else s
 
     // ---------- drafts ----------
 
@@ -216,8 +246,7 @@ object Logic {
         val clean = Routine(d.id ?: newId(), d.name.trim(), d.exercises.map { fromDraftEx(s, it) })
         val ws = s.library.workouts
         val next = if (ws.any { it.id == clean.id }) ws.map { if (it.id == clean.id) clean else it } else listOf(clean) + ws
-        val defaultId = s.library.defaultId?.takeIf { id -> next.any { it.id == id } } ?: clean.id
-        return s.library { copy(workouts = next, defaultId = defaultId) }.session { copy(screen = Screen.ROUTINES, draft = null) }
+        return s.library { copy(workouts = next).starIfNone(clean.id) }.session { copy(screen = Screen.ROUTINES, draft = null) }
     }
 
     fun cancelDraft(s: AppState): AppState {
@@ -311,15 +340,21 @@ object Logic {
     fun pressWorkout(s: AppState): AppState {
         if (s.ui.launching) return s
         if (liveActive(s) == null && defaultRoutine(s) == null) return s.ui { copy(chooser = true) }
-        return s.ui { copy(launching = true) }
+        return s.ui { copy(launching = true, launchId = null) }
+    }
+
+    /** A starred routine tapped on the home screen. */
+    fun pressRoutine(s: AppState, id: String): AppState {
+        if (s.ui.launching || liveActive(s) != null || s.library.workouts.none { it.id == id }) return s
+        return s.ui { copy(launching = true, launchId = id) }
     }
 
     /** Called when the launch animation ends. */
     fun launchComplete(s: AppState, now: Long): AppState {
         if (!s.ui.launching) return s
-        val cleared = s.ui { copy(launching = false) }
+        val cleared = s.ui { copy(launching = false, launchId = null) }
         if (liveActive(s) != null) return cleared.session { copy(screen = Screen.ACTIVE) }
-        val dw = defaultRoutine(s) ?: return cleared.ui { copy(chooser = true) }
+        val dw = s.library.workouts.firstOrNull { it.id == s.ui.launchId } ?: defaultRoutine(s) ?: return cleared.ui { copy(chooser = true) }
         return start(cleared, dw.name, dw.exercises, dw.id, now)
     }
 
@@ -514,7 +549,22 @@ object Logic {
     fun setQuery(s: AppState, q: String) = s.ui { copy(q = q.take(60)) }
     fun setMuscle(s: AppState, m: String) = s.ui { copy(muscle = m) }
 
-    fun sheetItems(s: AppState): List<LibEx> = exerciseList(s, s.ui.q, s.ui.muscle)
+    /** The add-exercise list: what was done most recently (and isn't in already) comes first, so the usual picks are at hand. */
+    fun sheetItems(s: AppState): List<LibEx> {
+        val recent = LinkedHashSet<String>()
+        for (h in s.history.entries.sortedByDescending { it.dateMs }.take(30)) h.exercises.forEach { recent += it.exId }
+        val order = recent.withIndex().associate { it.value to it.index }
+        // What's already in the workout isn't what you're looking for, so it doesn't jump the queue.
+        val taken = sheetTaken(s)
+        return exerciseList(s, s.ui.q, s.ui.muscle).sortedBy { if (it.id in taken) Int.MAX_VALUE else order[it.id] ?: Int.MAX_VALUE }
+    }
+
+    /** Exercises already in whatever the add-exercise sheet adds to, to mark them in the list. */
+    fun sheetTaken(s: AppState): Set<String> = when (s.ui.sheet?.mode) {
+        SheetMode.DRAFT -> s.session.draft?.exercises?.map { it.exId }.orEmpty().toSet()
+        SheetMode.ACTIVE, SheetMode.SWAP -> s.session.active?.exercises?.map { it.exId }.orEmpty().toSet()
+        null -> emptySet()
+    }
 
     /** Your own exercises first, then the built-in library, filtered by search text and muscle chip. */
     fun exerciseList(s: AppState, query: String, muscle: String): List<LibEx> {
@@ -554,7 +604,7 @@ object Logic {
         val c = s.library.custom.firstOrNull { it.id == id && !it.archived } ?: return s
         return s.ui {
             copy(exForm = ExForm(editId = c.id, name = c.name, muscle = c.muscle.takeIf { it in CUSTOM_MUSCLES } ?: "Chest",
-                eq = c.eq.takeIf { it in CUSTOM_EQUIPMENT } ?: "Other", cardio = c.cal != null, cal = c.cal ?: CalKind.RUN))
+                eq = c.eq.takeIf { it in CUSTOM_EQUIPMENT } ?: "Other", cardio = c.cal != null, cal = c.cal ?: CalKind.RUN, uni = c.uni))
         }
     }
 
@@ -579,14 +629,14 @@ object Logic {
         val name = f.name.trim()
         val list = s.library.custom
         val (next, id) = if (f.editId != null) {
-            list.map { if (it.id == f.editId) it.copy(name = name, muscle = if (it.cal != null) "Cardio" else f.muscle, eq = if (it.cal != null) it.eq else f.eq) else it } to f.editId
+            list.map { if (it.id == f.editId) it.copy(name = name, muscle = if (it.cal != null) "Cardio" else f.muscle, eq = if (it.cal != null) it.eq else f.eq, uni = f.uni && it.cal == null) else it } to f.editId
         } else {
             val cal = if (f.cardio) f.cal else null
             // Re-creating something you deleted brings the old one back instead of making a twin.
             val old = list.firstOrNull { it.archived && it.cal == cal && it.name.equals(name, ignoreCase = true) }
             val c = CustomExercise(
                 id = old?.id ?: ("c_" + newId()), name = name,
-                muscle = if (cal != null) "Cardio" else f.muscle, eq = if (cal != null) cardioEq(cal) else f.eq, cal = cal,
+                muscle = if (cal != null) "Cardio" else f.muscle, eq = if (cal != null) cardioEq(cal) else f.eq, cal = cal, uni = f.uni && cal == null,
             )
             (if (old != null) list.map { if (it.id == old.id) c else it } else list + c) to c.id
         }
@@ -655,7 +705,7 @@ object Logic {
         while (name.lowercase() in names) name = "${r.n} (${i++})"
         val routine = Routine(newId(), name, exs)
         return s.withCustom(custom)
-            .library { copy(workouts = listOf(routine) + workouts, defaultId = defaultId ?: routine.id) }
+            .library { copy(workouts = listOf(routine) + workouts).starIfNone(routine.id) }
             .session { copy(screen = Screen.ROUTINES) }
             .ui { copy(importing = null, drawer = false, toast = null) }
     }
@@ -796,6 +846,16 @@ object Logic {
         return s.session { copy(screen = Screen.SUMMARY, rest = null, endedAt = now) }.ui { copy(sumT0 = now, menu = null) }
     }
 
+    /** Throws the running workout away after asking. A reopened one keeps its saved version. */
+    fun askDiscard(s: AppState): AppState {
+        val a = s.session.active ?: return s
+        return s.ui {
+            copy(menu = null, confirm = Confirm("Discard “${a.name}”?",
+                if (a.histId != null) "What you changed since reopening it is dropped. The saved workout stays in your history." else "Nothing from this workout will be saved.",
+                "Discard", ConfirmAction.DiscardWorkout))
+        }
+    }
+
     fun continueWorkout(s: AppState): AppState {
         if (s.session.active == null) return go(s, Screen.HOME)
         return s.session { copy(screen = Screen.ACTIVE, endedAt = null) }.ui { copy(sumT0 = null, exStats = null) }
@@ -846,6 +906,14 @@ object Logic {
 
     // ---------- editing a saved workout's duration ----------
 
+    /** Moves the saved workout on screen to another day ([dayStartMs]: that day's midnight), keeping its time of day. */
+    fun setHistDate(s: AppState, dayStartMs: Long, oldDayStartMs: Long): AppState {
+        val id = s.session.histId
+        val h = s.history.entries.firstOrNull { it.id == id } ?: return s
+        val moved = h.copy(dateMs = dayStartMs + (h.dateMs - oldDayStartMs).coerceIn(0, 86_399_000))
+        return s.copy(history = s.history.copy(entries = s.history.entries.map { if (it.id == id) moved else it }.sortedByDescending { it.dateMs }))
+    }
+
     fun openDurEdit(s: AppState): AppState {
         val h = s.history.entries.firstOrNull { it.id == s.session.histId } ?: return s
         return s.ui { copy(durEdit = h.durSec - h.durSec % 60) }
@@ -886,7 +954,7 @@ object Logic {
         lib = when {
             linked && updateRoutine && summaryChanged(s) -> lib.copy(workouts = ws.map { if (it.id == a.workoutId) it.copy(exercises = ex) else it })
             linked -> lib.copy(workouts = ws.map { if (it.id == a.workoutId) withLogged(it, a) else it })
-            updateRoutine && a.exercises.isNotEmpty() -> Routine(newId(), a.name, ex).let { r -> lib.copy(workouts = listOf(r) + ws, defaultId = lib.defaultId ?: r.id) }
+            updateRoutine && a.exercises.isNotEmpty() -> Routine(newId(), a.name, ex).let { r -> lib.copy(workouts = listOf(r) + ws).starIfNone(r.id) }
             else -> lib
         }
         val entries = when {
@@ -985,7 +1053,7 @@ object Logic {
             is ConfirmAction.SaveHistoryAsRoutine -> {
                 val h = s0.history.entries.firstOrNull { it.id == act.histId } ?: return s0
                 val r = Routine(newId(), act.name, tmpl(h))
-                s0.library { copy(workouts = listOf(r) + workouts, defaultId = defaultId ?: r.id) }
+                s0.library { copy(workouts = listOf(r) + workouts).starIfNone(r.id) }
                     .ui { copy(toast = Toast("Saved “${act.name}” to Routines", now, routines = true)) }
             }
             is ConfirmAction.RestoreRoutine -> {
@@ -996,6 +1064,9 @@ object Logic {
             }
             is ConfirmAction.ContinueHistory -> reopen(s0, act.histId, now)
             is ConfirmAction.Finish -> doneSummary(s0, now, act.updateRoutine)
+            ConfirmAction.DiscardWorkout -> if (s0.session.active == null) s0 else s0
+                .session { copy(screen = if (screen == Screen.ACTIVE || screen == Screen.SUMMARY) Screen.HOME else screen, active = null, rest = null, endedAt = null) }
+                .ui { copy(sumT0 = null, menu = null, sheet = sheet?.takeIf { it.mode == SheetMode.DRAFT }, exStats = null, toast = Toast("Workout discarded", now)) }
             is ConfirmAction.ConvertUnit -> convertUnit(s0, act.unit)
             is ConfirmAction.RestoreBackup -> sanitize(AppState(
                 library = act.backup.library, history = act.backup.history, session = SessionData(screen = Screen.PROFILE),
@@ -1010,7 +1081,7 @@ object Logic {
             is ConfirmAction.DeleteExercise -> s0.withCustom(s0.library.custom.map { if (it.id == act.id) it.copy(archived = true) else it })
                 .ui { copy(exForm = null) }
             is ConfirmAction.DeleteRoutine -> s0.library {
-                copy(workouts = workouts.filter { it.id != act.routineId }, defaultId = defaultId?.takeIf { it != act.routineId })
+                copy(workouts = workouts.filter { it.id != act.routineId }, starred = starred - act.routineId)
             }.session { copy(screen = Screen.ROUTINES, draft = null) }
         }
     }
@@ -1039,7 +1110,9 @@ object Logic {
         if (out.session.screen == Screen.EDIT && out.session.draft == null) out = out.session { copy(screen = Screen.HOME) }
         if (out.session.screen == Screen.HIST_DETAIL && out.history.entries.none { it.id == out.session.histId }) out = out.session { copy(screen = Screen.HISTORY) }
         if (out.session.screen == Screen.SUMMARY && out.session.endedAt == null) out = out.session { copy(endedAt = active?.start) }
-        if (out.library.defaultId != null && out.library.workouts.none { it.id == out.library.defaultId }) out = out.library { copy(defaultId = null) }
+        // One starred routine used to be "the default"; stars for routines that no longer exist are dropped.
+        val stars = (out.library.starred + listOfNotNull(out.library.defaultId)).distinct().filter { id -> out.library.workouts.any { it.id == id } }
+        if (out.library.defaultId != null || stars != out.library.starred) out = out.library { copy(defaultId = null, starred = stars) }
         out = fixSides(out)
         out = out.updA { it }
         return out

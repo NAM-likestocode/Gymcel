@@ -96,7 +96,19 @@ fun HistDetailScreen(s: AppState, d: Dispatch) {
             ) {
                 item(key = "head") {
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(date.uppercase(), style = Eyebrow)
+                        // The date can be corrected, e.g. for a workout written down a day late.
+                        val ctx = androidx.compose.ui.platform.LocalContext.current
+                        TapRow({
+                            val zone = java.time.ZoneId.systemDefault()
+                            val day = java.time.Instant.ofEpochMilli(hh.dateMs).atZone(zone).toLocalDate()
+                            android.app.DatePickerDialog(ctx, { _, y, m, dd ->
+                                val to = java.time.LocalDate.of(y, m + 1, dd).atStartOfDay(zone).toInstant().toEpochMilli()
+                                d { Logic.setHistDate(it, to, day.atStartOfDay(zone).toInstant().toEpochMilli()) }
+                            }, day.year, day.monthValue - 1, day.dayOfMonth).apply { datePicker.maxDate = System.currentTimeMillis() }.show()
+                        }, Modifier.height(28.dp), R8, pressed = C.line2, gap = 6.dp, label = "Change date") {
+                            Text(date.uppercase(), style = Eyebrow)
+                            Ph(R.drawable.ph_pencil_simple, 11.dp, C.dim)
+                        }
                         Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                             H1(hh.name, Modifier.weight(1f))
                             ContinueButton { d { Logic.askContinue(it, hh.id, now()) } }
@@ -191,10 +203,12 @@ fun DurationSheet(s: AppState, d: Dispatch) {
                 Text((v % 3600 / 60).toString().padStart(2, '0'), Modifier.alignByBaseline(), style = ts(44, C.text, W5, tnum = true))
                 Text(" min", Modifier.alignByBaseline(), style = ts(18, C.muted, W5))
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("−1 h" to -3600L, "−5 min" to -300L, "+5 min" to 300L, "+1 h" to 3600L).forEach { (l, dv) ->
-                    Tap({ d { Logic.durEditAdj(it, dv) } }, Modifier.weight(1f).height(44.dp), R8, C.card, C.line2, line()) {
-                        Text(l, style = ts(14, C.text2, W5, tnum = true))
+            listOf(listOf("−1 h" to -3600L, "+1 h" to 3600L), listOf("−5 min" to -300L, "−1 min" to -60L, "+1 min" to 60L, "+5 min" to 300L)).forEach { row ->
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    row.forEach { (l, dv) ->
+                        Tap({ d { Logic.durEditAdj(it, dv) } }, Modifier.weight(1f).height(44.dp), R8, C.card, C.line2, line()) {
+                            Text(l, style = ts(14, C.text2, W5, tnum = true))
+                        }
                     }
                 }
             }
@@ -265,7 +279,7 @@ fun EditScreen(s: AppState, d: Dispatch) {
                 Box(Modifier.width(80.dp)) {
                     Tap({ d { Logic.cancelDraft(it) } }, Modifier.height(36.dp)) { Text("Cancel", Modifier.padding(horizontal = 8.dp), style = ts(15, C.text3)) }
                 }
-                Text(if (dr.id != null) "Edit workout" else "New workout", Modifier.weight(1f), style = ts(15, C.text, W5).copy(textAlign = TextAlign.Center))
+                Text(if (dr.id != null) "Edit routine" else "New routine", Modifier.weight(1f), style = ts(15, C.text, W5).copy(textAlign = TextAlign.Center))
                 Box(Modifier.width(80.dp), contentAlignment = Alignment.CenterEnd) {
                     Tap({ d { Logic.saveDraft(it) } }, Modifier.height(34.dp).alpha(if (canSave) 1f else 0.4f), R8, pressed = C.accentA12, border = line(C.accent)) {
                         Text("Save", Modifier.padding(horizontal = 14.dp), style = ts(14, C.accent3, W5))
@@ -284,7 +298,7 @@ fun EditScreen(s: AppState, d: Dispatch) {
                         dr.name, { v -> d { Logic.draftName(it, v) } },
                         Modifier.fillMaxWidth().underline(if (focused) C.accent else C.line).padding(top = 4.dp, bottom = 10.dp),
                         style = ts(28, C.text, W5, (-0.015).em),
-                        placeholder = "Workout name", align = Alignment.CenterStart,
+                        placeholder = "Routine name", align = Alignment.CenterStart,
                         onFocus = { focused = it },
                     )
                 }
@@ -361,7 +375,7 @@ fun EditScreen(s: AppState, d: Dispatch) {
                                         st.raw[f.k].orEmpty(), { v -> d { Logic.draftCell(it, e.key, st.id, f.k, v) } },
                                         Modifier.weight(1f).height(38.dp).background(C.bg, R8).border(line(if (focused) C.accent else C.line), R8),
                                         style = ts(15, C.text, W5, tnum = true).copy(textAlign = TextAlign.Center),
-                                        placeholder = if (f.opt) "—" else "", keyboard = if (f.time) KeyboardType.Ascii else KeyboardType.Decimal,
+                                        placeholder = if (f.opt) "—" else if (f.k == app.gymcel.domain.FieldKey.WEIGHT && byId(e.exId).eq == "Bodyweight") "BW" else "", keyboard = if (f.time) KeyboardType.Ascii else KeyboardType.Decimal,
                                         onFocus = { focused = it },
                                     )
                                 }

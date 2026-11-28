@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -80,15 +81,15 @@ fun RoutinesScreen(s: AppState, d: Dispatch) {
                             }
                         }
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("Tap ", style = ts(13, C.muted))
+                            Text("Routines with a ", style = ts(13, C.muted))
                             Ph(R.drawable.ph_star, 14.dp, C.muted)
-                            Text(" to choose what “Workout?” starts.", style = ts(13, C.muted))
+                            Text(" are on your home screen.", style = ts(13, C.muted))
                         }
                     }
                 }
                 if (s.library.workouts.isEmpty()) item(key = "empty") { EmptyNote("No routines yet", "Create one, import one a friend sent you, or finish a workout and save it as a routine.") }
                 items(s.library.workouts, key = { it.id }) { w ->
-                    val isDef = w.id == s.library.defaultId
+                    val isDef = w.id in s.library.starred
                     Column(
                         Modifier.fillMaxWidth().background(C.card, R14).border(line(), R14).padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -97,7 +98,6 @@ fun RoutinesScreen(s: AppState, d: Dispatch) {
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                                     Text(w.name, Modifier.weight(1f, fill = false), style = ts(18, C.text, W5, (-0.01).em), maxLines = 1, ellipsis = true)
-                                    if (isDef) Badge("Default", C.tint, C.accent3, C.accentDeep)
                                 }
                                 Text("${w.exercises.size} exercises · ${w.exercises.sumOf { app.gymcel.domain.countSets(it.sets, { x -> x.side }) }} sets", style = ts(12, C.muted), maxLines = 1)
                             }
@@ -115,17 +115,21 @@ fun RoutinesScreen(s: AppState, d: Dispatch) {
                                 Ph(R.drawable.ph_share_network, 18.dp, C.text2)
                             }
                             Tap(
-                                { d { Logic.setDefault(it, w.id) } }, Modifier.size(44.dp), R8, pressed = C.line2,
-                                border = line(if (isDef) C.accentDeep else C.line), label = if (isDef) "Default routine" else "Set as default",
+                                { d { Logic.toggleStar(it, w.id) } }, Modifier.size(44.dp), R8, pressed = C.line2,
+                                border = line(if (isDef) C.accentDeep else C.line), label = if (isDef) "On the home screen" else "Show on the home screen",
                             ) {
                                 Ph(if (isDef) R.drawable.ph_star_fill else R.drawable.ph_star, 18.dp, if (isDef) C.accent2 else C.muted)
                             }
                         }
                     }
                 }
+                // The routine a new install comes with is only there to get going.
+                if (s.library.workouts.singleOrNull()?.id == app.gymcel.domain.STARTER_ID) item(key = "starter") {
+                    Text("Full Body is a simple routine to get you started. Make your own to fit how you train.", Modifier.padding(horizontal = 4.dp), style = ts(13, C.muted, lineHeight = 19.5.sp))
+                }
             }
         }
-        BottomBar { PrimaryButton("Create workout", R.drawable.ph_plus, { d { Logic.newDraft(it) } }) }
+        BottomBar { PrimaryButton("New routine", R.drawable.ph_plus, { d { Logic.newDraft(it) } }) }
     }
 }
 
@@ -152,7 +156,18 @@ fun HistoryScreen(s: AppState, d: Dispatch) {
             if (s.history.entries.isEmpty()) item(key = "empty") {
                 EmptyNote("No workouts yet", "Finished workouts show up here.", Modifier.padding(horizontal = 8.dp))
             }
-            items(s.history.entries, key = { it.id }) { h ->
+            val routineNames = s.library.workouts.map { it.name }.toSet()
+            val zone = java.time.ZoneId.systemDefault()
+            var month: java.time.YearMonth? = null
+            s.history.entries.forEach { h ->
+                val ym = java.time.YearMonth.from(java.time.Instant.ofEpochMilli(h.dateMs).atZone(zone))
+                if (ym != month) {
+                    month = ym
+                    item(key = "m-$ym") {
+                        Text(ym.format(MONTH_FMT).uppercase(), Modifier.padding(start = 8.dp, top = 14.dp, bottom = 2.dp), style = Eyebrow)
+                    }
+                }
+                item(key = h.id) {
                 TapRow(
                     { d { Logic.openHistDetail(it, h.id) } },
                     Modifier.fillMaxWidth().underline(), R8, pressed = C.card2, gap = 12.dp, horizontal = Arrangement.spacedBy(12.dp),
@@ -163,13 +178,15 @@ fun HistoryScreen(s: AppState, d: Dispatch) {
                             Text(fmtDate(h.dateMs, t), Modifier.alignByBaseline(), style = ts(12, C.muted), maxLines = 1)
                         }
                         Text(histStats(h.durSec, h.sets, h.vol, h.kcal, unit), style = ts(13, C.text3, tnum = true))
-                        Text(h.namesLine(), style = ts(12, C.dim), maxLines = 1, ellipsis = true)
+                        // A routine's name already says what was done; one-off workouts list their exercises.
+                        if (h.name !in routineNames) Text(h.namesLine(), style = ts(12, C.dim), maxLines = 1, ellipsis = true)
                     }
                     TapRow({ d { Logic.requestStart(it, StartSource.FromHistory(h.id), now()) } }, Modifier.height(36.dp), R8, pressed = C.accentA08, border = line(), gap = 6.dp) {
                         Ph(R.drawable.ph_arrow_counter_clockwise, 14.dp, C.accent3, Modifier.padding(start = 12.dp))
                         Text("Repeat", Modifier.padding(end = 12.dp), style = ts(13, C.accent3, W5))
                     }
                     Ph(R.drawable.ph_caret_right, 15.dp, C.dim, Modifier.padding(end = 8.dp))
+                }
                 }
             }
         }
@@ -267,6 +284,12 @@ fun ProfileScreen(s: AppState, d: Dispatch) {
                 Segmented(listOf(Side.L to "Left first", Side.R to "Right first"), st.firstSide) { sd -> d { Logic.setFirstSide(it, sd) } }
                 Text("Order of the left and right sets on unilateral exercises.", style = ts(13, C.muted, lineHeight = 19.5.sp))
             }
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("HOME SCREEN", style = Eyebrow)
+                Text("With more than one starred routine, the home screen lists them.", style = ts(13, C.muted, lineHeight = 19.5.sp))
+                ToggleRow("Next one on top", "The routine you haven’t done for the longest moves to the top.", st.homeNextFirst) { on -> d { Logic.setHomeNextFirst(it, on) } }
+                ToggleRow("Show “Last”", "Marks the routine you did most recently.", st.homeShowLast) { on -> d { Logic.setHomeShowLast(it, on) } }
+            }
             BackupSection(s, d)
         }
     }
@@ -310,6 +333,27 @@ private fun BackupSection(s: AppState, d: Dispatch) {
             SecondaryButton("Import", R.drawable.ph_download_simple, Modifier.weight(1f)) { import.launch(arrayOf("application/json", "text/*", "application/octet-stream")) }
         }
         Text("Export saves your routines, exercises, settings and history to a file. Import replaces everything here with such a file.", style = ts(13, C.muted, lineHeight = 19.5.sp))
+    }
+}
+
+private val MONTH_FMT = java.time.format.DateTimeFormatter.ofPattern("MMMM yyyy", java.util.Locale.ENGLISH)
+
+/** A setting that is on or off. */
+@Composable
+private fun ToggleRow(title: String, note: String, on: Boolean, set: (Boolean) -> Unit) {
+    val track by animateColorAsState(if (on) C.track else C.line2, tween(200), label = "track")
+    val knob by androidx.compose.animation.core.animateDpAsState(if (on) 21.dp else 3.dp, tween(200), label = "knob")
+    TapRow(
+        { set(!on) }, Modifier.fillMaxWidth(), R12, C.card, C.cardHover, line(), gap = 14.dp, horizontal = Arrangement.spacedBy(14.dp),
+        label = "$title, ${if (on) "on" else "off"}",
+    ) {
+        Column(Modifier.weight(1f).padding(start = 16.dp, top = 12.dp, bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(title, style = ts(15, C.text, W5))
+            Text(note, style = ts(12, C.muted, lineHeight = 17.4.sp))
+        }
+        Box(Modifier.padding(end = 16.dp).width(44.dp).height(26.dp).background(track, RoundedCornerShape(13.dp)).border(line(C.faint), RoundedCornerShape(13.dp))) {
+            Box(Modifier.offset(x = knob, y = 3.dp).size(20.dp).background(C.text, androidx.compose.foundation.shape.CircleShape))
+        }
     }
 }
 

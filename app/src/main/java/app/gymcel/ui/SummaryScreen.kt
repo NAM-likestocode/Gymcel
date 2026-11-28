@@ -79,6 +79,8 @@ fun SummaryScreen(s: AppState, d: Dispatch) {
     }
     val k = p.value
     val dur = Logic.durationSec(a, end).toDouble()
+    // Finishing without a single set logged saves nothing.
+    val nothing = st.sets == 0 && a.histId == null
 
     Box(Modifier.fillMaxSize()) {
         Column(
@@ -86,16 +88,19 @@ fun SummaryScreen(s: AppState, d: Dispatch) {
             verticalArrangement = Arrangement.spacedBy(22.dp),
         ) {
             Column(Modifier.rise(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("WORKOUT COMPLETE", style = ts(11, C.accent2, W5, 0.08.em))
+                Text(if (nothing) "WORKOUT DISCARDED" else "WORKOUT COMPLETE", style = ts(11, if (nothing) C.muted else C.accent2, W5, 0.08.em))
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                     H1(a.name, Modifier.weight(1f))
                     ContinueButton { d { Logic.continueWorkout(it) } }
                 }
             }
-            SummaryStats(dur * k, (st.sets * k).roundToInt(), st.vol, k, st.kcal, Progress.lastVolume(s, a), unit)
+            if (nothing) Text("Nothing was logged, so this workout isn’t saved. Tap Continue to go back to it.", Modifier.rise(200), style = ts(14, C.text3, lineHeight = 21.sp))
+            else SummaryStats(dur * k, (st.sets * k).roundToInt(), st.vol, k, st.kcal, Progress.lastVolume(s, a), unit)
             val progress = remember(s.history, a) { a.exercises.map { it.exId }.distinct().associateWith { Progress.of(s, it, a) } }
             val ups = progress.values.mapNotNull(Progress::delta).count { deltaText(it, unit).second == 1 }
-            Column(Modifier.rise(380)) {
+            // Only what was done (or skipped on purpose) is listed; the rest is one line.
+            val untouched = a.exercises.count { e -> !e.skipped && e.sets.none { it.done } }
+            if (!nothing) Column(Modifier.rise(380)) {
                 Row(Modifier.padding(bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text("EXERCISES", Modifier.weight(1f), style = Eyebrow)
                     if (ups > 0) Text("$ups up from last time", style = ts(11, C.accent2, W5, 0.02.em))
@@ -103,6 +108,7 @@ fun SummaryScreen(s: AppState, d: Dispatch) {
                 a.exercises.forEachIndexed { i, e ->
                     val nm = byId(e.exId).name
                     val ds = e.sets.filter { it.done }
+                    if (ds.isEmpty() && !e.skipped) return@forEachIndexed
                     val pr = progress[e.exId]
                     // Today's change since last time goes right next to the number that changed.
                     val mk = pr?.let { p -> Progress.mark(p, e.sets.map { it.v }, e.sets.map { it.done }) }
@@ -157,6 +163,7 @@ fun SummaryScreen(s: AppState, d: Dispatch) {
                         if (tappable) Ph(R.drawable.ph_caret_right, 14.dp, C.faint)
                     }
                 }
+                if (untouched > 0) Text("$untouched ${if (untouched == 1) "exercise" else "exercises"} not done", Modifier.padding(top = 12.dp), style = ts(13, C.dim))
             }
             if (st.kcal > 0) {
                 val lb = settings.unit == WeightUnit.LB

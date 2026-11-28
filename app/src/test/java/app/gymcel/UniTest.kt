@@ -42,7 +42,7 @@ class UniTest {
         assertFalse(Logic.newEx("bench").uni)
         assertTrue(Logic.newEx("bench").sets.all { it.side == null })
         assertFalse(Logic.newEx("treadmill").uni)
-        assertTrue(seedLibrary().workouts.first { it.id == "fbeod" }.exercises.first { it.exId == "leg_ext_uni" }.uni)
+        assertTrue(app.gymcel.domain.BUILTIN.first { it.id == "p_fbeod" }.exercises.first { it.exId == "leg_ext_uni" }.uni)
     }
 
     @Test fun rightFirstPutsTheRightSetFirstInEveryPair() {

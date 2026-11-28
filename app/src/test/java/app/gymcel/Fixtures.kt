@@ -13,5 +13,5 @@ fun demoLibrary() = LibraryData(
         Routine("w3", "Legs", listOf(mkS("squat", 4, 80.0, 6.0, 8.0, 180), mkS("rdl", 3, 70.0, 8.0, 7.5), mkS("legpress", 3, 140.0, 12.0, null, 90), mkS("calf", 3, 60.0, 15.0, null, 60))),
         Routine("w4", "Engine", listOf(mkC("rower", 10.0, 125.0, 5.0), mkC("treadmill", 20.0, 330.0, 1.0), mkC("seated", 15.0, 22.0, 8.0))),
     ),
-    defaultId = "w1",
+    starred = listOf("w1"),
 )

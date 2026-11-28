@@ -112,7 +112,10 @@ class StressTest {
             "askDelete" to { x -> Logic.askDeleteHistory(x, histIds.random(r), clock) },
             "confirmOk" to { x -> Logic.confirmOk(x, clock) },
             "confirmCancel" to { x -> Logic.confirmCancel(x) },
-            "default" to { x -> Logic.setDefault(x, routineIds.random(r)) },
+            "star" to { x -> Logic.toggleStar(x, routineIds.random(r)) },
+            "pressRoutine" to { x -> Logic.pressRoutine(x, routineIds.random(r)) },
+            "discard" to { x -> Logic.askDiscard(x) },
+            "homeOrder" to { x -> Logic.setHomeNextFirst(x, r.nextBoolean()) },
             "effort" to { x -> Logic.setEffort(x, Effort.entries.random(r)) },
             "unit" to { x -> Logic.setUnit(x, WeightUnit.entries.random(r)) },
             "weight" to { x -> Logic.setWeightKg(x, r.nextDouble(-100.0, 1000.0)) },
@@ -255,7 +258,7 @@ class StressTest {
             assertTrue("loading took $ms ms", ms < 5000)
             // Logging a set in a big install must not rewrite history.
             val before = File(dir, "history.json").lastModified()
-            store.dispatch { Logic.requestStart(it, StartSource.FromRoutine("fbeod"), 0L) }
+            store.dispatch { Logic.requestStart(it, StartSource.FromRoutine("full_body"), 0L) }
             store.dispatch { Logic.complete(it, 1L) }
             store.flush()
             assertEquals(before, File(dir, "history.json").lastModified())

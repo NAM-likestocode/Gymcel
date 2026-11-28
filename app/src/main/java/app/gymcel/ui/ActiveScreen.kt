@@ -108,6 +108,9 @@ fun ActiveScreen(s: AppState, d: Dispatch) {
                         Elapsed(a.start, ts(30, C.text, W5, (-0.02).em, lineHeight = 33.sp, tnum = true))
                     }
                     if (s.session.rest != null && imeOpen) RestChip(s.session.rest, Modifier.align(Alignment.CenterVertically))
+                    Tap({ d { Logic.askDiscard(it) } }, Modifier.size(34.dp).align(Alignment.CenterVertically), R8, pressed = C.line2, label = "Discard workout") {
+                        Ph(R.drawable.ph_x, 15.dp, C.dim)
+                    }
                     Tap({ d { Logic.finish(it, now()) } }, Modifier.height(38.dp), R8, pressed = C.tintPress, border = line(C.accent)) {
                         Text("Finish", Modifier.padding(horizontal = 16.dp), style = ts(14, C.accent3, W5))
                     }

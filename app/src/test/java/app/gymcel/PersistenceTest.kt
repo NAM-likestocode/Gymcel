@@ -66,16 +66,15 @@ class PersistenceTest {
 
     @Test fun firstRunSeedsRoutinesAndPersistsThem() {
         val s = store()
-        assertEquals(listOf("Full Body", "FBEOD"), s.state.library.workouts.map { it.name })
-        assertEquals(listOf(11, 15), s.state.library.workouts.map { it.exercises.size })
-        assertEquals("full_body", s.state.library.defaultId)
+        assertEquals(listOf("Full Body"), s.state.library.workouts.map { it.name })
+        assertEquals(listOf("full_body"), s.state.library.starred)
         assertTrue(File(dir, "library.json").exists())
-        assertEquals(2, store().state.library.workouts.size)
+        assertEquals(1, store().state.library.workouts.size)
     }
 
     @Test fun activeWorkoutSurvivesProcessDeath() {
         val s1 = store()
-        s1.dispatch { Logic.requestStart(it, StartSource.FromRoutine("fbeod"), 1000L) }
+        s1.dispatch { Logic.requestStart(it, StartSource.FromRoutine("full_body"), 1000L) }
         val e = s1.state.session.active!!.exercises[0]
         s1.dispatch { Logic.activeCell(it, e.key, e.sets[0].id, FieldKey.WEIGHT, "105") }
         s1.dispatch { Logic.complete(it, 2000L) }
@@ -110,7 +109,7 @@ class PersistenceTest {
         File(dir, "session.json").writeText("garbage{{{")
         File(dir, "session.json.prev").delete()
         val s = store()
-        assertEquals(2, s.state.library.workouts.size)
+        assertEquals(1, s.state.library.workouts.size)
         assertEquals(Screen.HOME, s.state.session.screen)
     }
 

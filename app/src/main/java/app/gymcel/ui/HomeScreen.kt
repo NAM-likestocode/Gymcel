@@ -14,6 +14,9 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -52,6 +55,9 @@ private val BurstEase = CubicBezierEasing(0.7f, 0f, 0.2f, 1f)
 fun HomeScreen(s: AppState, d: Dispatch) {
     val act = Logic.liveActive(s)
     val dw = Logic.defaultRoutine(s)
+    // Several starred routines are listed to pick from; a single one just starts from the big word.
+    val stars = remember(s.library, s.history) { Logic.homeRoutines(s) }
+    val last = remember(s.library, s.history) { if (s.library.settings.homeShowLast) Logic.lastRoutine(s) else null }
     val launching = s.ui.launching
     val nowDay = rememberNow(60_000)
     val today = remember(s.history, nowDay) { s.history.entries.filter { sameDay(it.dateMs, nowDay) } }
@@ -86,7 +92,19 @@ fun HomeScreen(s: AppState, d: Dispatch) {
                 Column(Modifier.padding(start = 28.dp, end = 28.dp, bottom = 90.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
                     BigWord(if (act != null) "Resume" else "Workout", launching)
                     SweepLine()
-                    Text(act?.name ?: dw?.name ?: "Choose a workout", style = ts(14, C.muted, W5))
+                    if (act == null && stars.size > 1) Column(Modifier.offset(x = (-10).dp, y = (-8).dp)) {
+                        stars.forEach { r ->
+                            TapRow(
+                                { d { Logic.pressRoutine(it, r.id) } }, Modifier.height(42.dp), R8, pressed = C.tint, gap = 10.dp,
+                                horizontal = Arrangement.spacedBy(10.dp), label = "Start ${r.name}",
+                            ) {
+                                Text(r.name, Modifier.padding(start = 10.dp).weight(1f, fill = false), style = ts(16, if (r.id == dw?.id) C.text else C.text3, W5), maxLines = 1, ellipsis = true)
+                                if (r.id == last?.id) Text("LAST", style = ts(10.5, C.accent2, W5, 0.08.em))
+                                Spacer(Modifier.width(10.dp))
+                            }
+                        }
+                    } else Text(act?.name ?: dw?.name ?: "Choose a workout", style = ts(14, C.muted, W5))
+                    if (act == null && s.history.entries.isEmpty()) Text("Tap to start", style = ts(13, C.dim))
                 }
             }
             if (act != null || today.isNotEmpty()) {

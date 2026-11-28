@@ -226,7 +226,7 @@ object Registry {
     fun sync(list: List<CustomExercise>) {
         if (list === source) return
         source = list
-        custom = list.associate { it.id to LibEx(it.id, it.name, it.muscle, it.eq, it.cal, custom = true) }
+        custom = list.associate { it.id to LibEx(it.id, it.name, it.muscle, it.eq, it.cal, custom = true, uni = it.uni && it.cal == null) }
     }
 }
 
@@ -433,28 +433,31 @@ private val FBEOD_EXERCISES = listOf(
     "pendulum", "ab_crunch_m", "tnf_incline", "reverse_ez_curl", "jm_press_m",
 )
 
-/** The standard full-body routine a new install starts with, in order. */
-private val FULL_BODY_EXERCISES = listOf(
-    "shoulder_press_m", "db_curl", "oh_ext", "rear_delt_m", "hinge_bendover", "lat",
-    "cable_row", "chest_press", "latpd", "legpress", "incline",
-)
+/**
+ * The routine a new install starts with: one day, the plainest exercise for each part of the body.
+ * It's a placeholder to get going with; people are nudged to build their own.
+ */
+private val FULL_BODY_EXERCISES = listOf("legpress", "chest_press", "latpd", "shoulder_press_m", "cable_row", "leg_curl", "db_curl", "pushdown")
 
-/** Two sets of 10 per exercise with a 2-minute rest timer. Weights start empty so you fill in your own. */
-private fun twoSets(id: String, name: String, exIds: List<String>) = Routine(id, name, exIds.map { exId ->
-    PlanExercise(exId = exId, rest = DEFAULT_REST, sets = List(2) { PlanSet(v = SetValues(reps = 10.0)) }, uni = byId(exId).uni).sidesFixed()
+/** [n] sets of 10 per exercise with a 2-minute rest timer. Weights start empty so you fill in your own. */
+private fun setsOf10(id: String, name: String, exIds: List<String>, n: Int) = Routine(id, name, exIds.map { exId ->
+    PlanExercise(exId = exId, rest = DEFAULT_REST, sets = List(n) { PlanSet(v = SetValues(reps = 10.0)) }, uni = byId(exId).uni).sidesFixed()
 })
 
 /** Gives the sets of a unilateral exercise their left/right side (and takes it away from the rest). */
 fun PlanExercise.sidesFixed() = copy(sets = sets.normSides(uni))
 
-private fun fbeod(id: String) = twoSets(id, "FBEOD", FBEOD_EXERCISES)
-private fun fullBody(id: String) = twoSets(id, "Full Body", FULL_BODY_EXERCISES)
+private fun fbeod(id: String) = setsOf10(id, "FBEOD", FBEOD_EXERCISES, 2)
+private fun fullBody(id: String) = setsOf10(id, "Full Body", FULL_BODY_EXERCISES, 3)
+
+/** Id of the routine a new install starts with (see [seedLibrary]). */
+const val STARTER_ID = "full_body"
 
 /** Built-in templates (Programs). */
 val BUILTIN: List<Routine> = listOf(fullBody("p_full_body"), fbeod("p_fbeod"))
 
 /** What a brand-new install starts with. */
-fun seedLibrary() = LibraryData(workouts = listOf(fullBody("full_body"), fbeod("fbeod")), defaultId = "full_body")
+fun seedLibrary() = LibraryData(workouts = listOf(fullBody(STARTER_ID)), starred = listOf(STARTER_ID))
 
 fun names(exIds: List<String>) = exIds.joinToString(" · ") { byId(it).name }
 fun Routine.namesLine() = names(exercises.map { it.exId })

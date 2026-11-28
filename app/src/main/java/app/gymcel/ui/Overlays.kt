@@ -208,7 +208,8 @@ private fun ChooserRow(name: String, preview: String, onClick: () -> Unit) {
 @Composable
 fun LibrarySheet(s: AppState, d: Dispatch) {
     val sh = s.ui.sheet ?: return
-    val items = remember(s.ui.q, s.ui.muscle, s.library.custom) { Logic.sheetItems(s) }
+    val taken = Logic.sheetTaken(s)
+    val items = remember(s.ui.q, s.ui.muscle, s.library.custom, s.history, taken) { Logic.sheetItems(s) }
     Sheet(if (sh.mode == SheetMode.SWAP) "Swap exercise" else "Add exercise", { d { Logic.closeSheet(it) } }, 0.8f, 0.8f) {
         Column(Modifier.padding(start = 20.dp, end = 20.dp, bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -226,7 +227,7 @@ fun LibrarySheet(s: AppState, d: Dispatch) {
                 CreateRow(s.ui.q.trim()) { d { Logic.openExForm(it, sh.mode, it.ui.q) } }
             }
             items(items, key = { it.id }) { l ->
-                ExerciseRow(l, R.drawable.ph_plus) { d { Logic.pickFromSheet(it, l.id) } }
+                ExerciseRow(l, R.drawable.ph_plus, note = if (l.id in taken) "Added" else null) { d { Logic.pickFromSheet(it, l.id) } }
             }
             if (items.isEmpty()) item {
                 Text(if (s.ui.muscle == "Mine") "You haven’t made any exercises yet. Tap + to create one." else "No exercises match.", Modifier.padding(horizontal = 8.dp, vertical = 20.dp), style = ts(13, C.muted))
@@ -305,7 +306,7 @@ fun Drawer(s: AppState, d: Dispatch) {
             ) {
                 Spacer(Modifier.width(0.dp))
                 Ph(R.drawable.ph_plus, 20.dp, C.accent3)
-                Text("Create workout", style = ts(16, C.accent3, W5))
+                Text("New routine", style = ts(16, C.accent3, W5))
             }
         }
     }
