@@ -37,6 +37,6 @@ body:
     id: version
     attributes:
       label: Gymcel version
-      description: Your phone's Settings → Apps → Gymcel shows it at the bottom. Skip it if you can't find it.
+      description: It's at the very bottom of Settings in the app, for example "Gymcel 1.7".
     validations:
       required: false

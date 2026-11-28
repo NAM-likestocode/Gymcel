@@ -19,7 +19,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
 
-/** Expected values were produced by running the prototype's own JavaScript (Workout Tracker.dc.html). */
+/** Expected values were produced by running the original design prototype's JavaScript. */
 class CatalogTest {
     @Test fun kcalMatchesPrototype() {
         val cases = listOf(

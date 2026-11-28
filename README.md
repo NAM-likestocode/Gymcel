@@ -14,6 +14,13 @@ log their workouts with, every day. It does that one job and stays out of the wa
   <img src="docs/screenshots/progress.png" width="23%" alt="Progress of one exercise over time">
 </p>
 
+## Get it
+
+- **Google Play:** coming soon.
+- **Right now:** download the APK from the [latest release](https://github.com/NAM-likestocode/Gymcel/releases/latest)
+  and open it on your phone. Android will ask you to allow installing from your browser or
+  file manager the first time.
+
 ## What it does
 
 - **Start in one tap.** Open the app, tap "Workout?", lift. Star several routines and it
@@ -77,7 +84,7 @@ Needs the Android SDK (`local.properties` → `sdk.dir`) with platform 37 and JD
 - `domain/` – pure Kotlin: data model, exercise catalog, calorie math, and every state transition (`Logic`).
   No Android imports, so it runs (and is fuzzed) on the JVM.
 - `data/` – `DurableFile` (atomic, fsync'd writes with crash recovery) and `Store` (single source of truth).
-- `ui/` – Compose screens matching the prototype.
+- `ui/` – the Compose screens.
 - `RestAlarm.kt` – exact alarm + notification when a rest timer ends in the background.
 
 ### Durability
@@ -93,7 +100,7 @@ Needs the Android SDK (`local.properties` → `sdk.dir`) with platform 37 and JD
 
 ### Tests
 
-- `CatalogTest` – formatting / calorie numbers checked against values produced by the prototype's own JS.
+- `CatalogTest` – formatting and calorie numbers checked against known values.
 - `LogicTest` – workout flows (logging, ghost values, rest, summary save-back, reopen, history actions…).
 - `PersistenceTest` – torn writes, crash between renames, corrupt files, unknown future fields, process death.
 - `StressTest` – 150 × 1,500 random actions (stale ids, junk input, double taps) checking invariants and

@@ -291,6 +291,10 @@ fun ProfileScreen(s: AppState, d: Dispatch) {
                 ToggleRow("Show “Last”", "Marks the routine you did most recently.", st.homeShowLast) { on -> d { Logic.setHomeShowLast(it, on) } }
             }
             BackupSection(s, d)
+            // Which build this is, for bug reports.
+            val ctx = LocalContext.current
+            val version = remember { runCatching { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName }.getOrNull() }
+            if (version != null) Text("Gymcel $version", Modifier.fillMaxWidth(), style = ts(12, C.dim).copy(textAlign = TextAlign.Center))
         }
     }
 }

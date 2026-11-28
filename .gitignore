@@ -9,3 +9,6 @@ keystore.properties
 *.jks
 *.apk
 *.zip
+
+# The design prototype stays on the machine, not in the repo.
+/Workout Tracker mobile app-handoff/
