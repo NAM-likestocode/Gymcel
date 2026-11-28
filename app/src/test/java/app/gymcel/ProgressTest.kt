@@ -29,6 +29,20 @@ class ProgressTest {
 
     private fun withHistory(vararg e: HistoryEntry) = AppState(library = demoLibrary(), history = HistoryData(entries = e.toList().sortedByDescending { it.dateMs }))
 
+    @Test fun changeIsMarkedOnTheBestSetsNumber() {
+        fun mark(vararg today: Pair<Double, Double>): app.gymcel.domain.Mark? {
+            val s = withHistory(bench("a", t0, 50.0 to 8.0), bench("b", t0 + day, *today))
+            val h = s.history.entries.first { it.id == "b" }.exercises[0]
+            return Progress.mark(Progress.of(s, "bench", currentHistId = "b"), h.sets.map { it.v }, h.sets.map { it.done })
+        }
+        // Same weight, one more rep: "+1" goes next to the reps of the best set (index 1).
+        assertEquals(app.gymcel.domain.Mark(1, app.gymcel.domain.FieldKey.REPS, 1.0), mark(40.0 to 12.0, 50.0 to 9.0))
+        // Heavier: the change is in the weight.
+        assertEquals(app.gymcel.domain.Mark(0, app.gymcel.domain.FieldKey.WEIGHT, 2.5), mark(52.5 to 6.0))
+        // Nothing changed: nothing to show.
+        assertNull(mark(50.0 to 8.0))
+    }
+
     @Test fun pointsAreOldestFirstAndUseTheHeaviestSet() {
         val s = withHistory(bench("a", t0, 45.0 to 10.0, 50.0 to 6.0), bench("b", t0 + 30 * day, 52.5 to 8.0), bench("c", t0 + 60 * day, 55.0 to 5.0))
         val p = Progress.of(s, "bench")

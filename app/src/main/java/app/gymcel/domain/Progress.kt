@@ -36,6 +36,9 @@ data class ExProgress(val exId: String, val metric: Metric, val points: List<ExP
 /** How today compares to last time, e.g. +5 kg, or the same weight for 2 more reps. */
 data class Delta(val metric: Metric, val diff: Double, val repsDiff: Double = 0.0)
 
+/** A change since last time shown next to one number: set [setIndex]'s [field] went up or down by [diff]. */
+data class Mark(val setIndex: Int, val field: FieldKey, val diff: Double)
+
 object Progress {
     private class Set3(val w: Double, val r: Double, val min: Double)
 
@@ -91,6 +94,28 @@ object Progress {
             Metric.WEIGHT -> Delta(Metric.WEIGHT, cur.top - prev.top, if (cur.top == prev.top) cur.reps - prev.reps else 0.0)
             Metric.REPS -> Delta(Metric.REPS, cur.reps - prev.reps)
             Metric.MINUTES -> Delta(Metric.MINUTES, cur.minutes - prev.minutes)
+        }
+    }
+
+    /**
+     * Where today's change since last time belongs: the logged set that is today's best (index into [sets])
+     * and the field that changed. For cardio the change is in total minutes, so the index is -1 unless only
+     * one set was done. Null when there's no change, nothing to compare with, or no set in [sets] is the best.
+     */
+    fun mark(p: ExProgress, sets: List<SetValues>, done: List<Boolean>): Mark? {
+        val dl = delta(p) ?: return null
+        val cur = p.currentPoint ?: return null
+        val doneIdx = sets.indices.filter { done.getOrElse(it) { false } }
+        if (dl.metric == Metric.MINUTES) {
+            if (dl.diff == 0.0 || doneIdx.isEmpty()) return null
+            return Mark(doneIdx.singleOrNull() ?: -1, FieldKey.MIN, dl.diff)
+        }
+        val i = doneIdx.firstOrNull { (sets[it].weight ?: 0.0) == cur.top && (sets[it].reps ?: 0.0) == cur.reps } ?: return null
+        return when {
+            dl.metric == Metric.WEIGHT && dl.diff != 0.0 -> Mark(i, FieldKey.WEIGHT, dl.diff)
+            dl.metric == Metric.WEIGHT && dl.repsDiff != 0.0 -> Mark(i, FieldKey.REPS, dl.repsDiff)
+            dl.metric == Metric.REPS && dl.diff != 0.0 -> Mark(i, FieldKey.REPS, dl.diff)
+            else -> null
         }
     }
 

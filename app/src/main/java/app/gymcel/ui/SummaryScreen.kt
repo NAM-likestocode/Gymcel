@@ -2,8 +2,6 @@ package app.gymcel.ui
 
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
-import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -19,7 +17,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
@@ -29,6 +26,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.style.TextAlign
@@ -55,6 +53,8 @@ import app.gymcel.domain.kcalOf
 import app.gymcel.domain.thousands
 import app.gymcel.domain.unitLabel
 import app.gymcel.domain.Side
+import app.gymcel.domain.FieldKey
+import app.gymcel.domain.sideOrder
 import app.gymcel.domain.countSets
 import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
@@ -78,8 +78,7 @@ fun SummaryScreen(s: AppState, d: Dispatch) {
         }
     }
     val k = p.value
-    val dur = Logic.durationSec(a.start, end).toDouble()
-    val changed = Logic.summaryChanged(s)
+    val dur = Logic.durationSec(a, end).toDouble()
 
     Box(Modifier.fillMaxSize()) {
         Column(
@@ -104,23 +103,42 @@ fun SummaryScreen(s: AppState, d: Dispatch) {
                 a.exercises.forEachIndexed { i, e ->
                     val nm = byId(e.exId).name
                     val ds = e.sets.filter { it.done }
+                    val pr = progress[e.exId]
+                    // Today's change since last time goes right next to the number that changed.
+                    val mk = pr?.let { p -> Progress.mark(p, e.sets.map { it.v }, e.sets.map { it.done }) }
+                    fun diffAt(x: app.gymcel.domain.ActiveSet, k: FieldKey) = mk?.takeIf { it.field == k && e.sets.getOrNull(it.setIndex) === x }?.diff
                     val lineText = when {
-                        e.skipped || ds.isEmpty() -> if (e.skipped) "Skipped" else "Not logged"
+                        e.skipped || ds.isEmpty() -> AnnotatedString(if (e.skipped) "Skipped" else "Not logged")
                         isCardio(e.exId) -> {
                             val fsd = s.fieldsOf(e.exId)
-                            "${fmtW(ds.sumOf { it.v.min ?: 0.0 })} min · ${fmtF(fsd[1], ds[0].v.pace)} ${fsd[1].h} · ≈ ${ds.sumOf { kcalOf(e.exId, it.v, settings.weightKg, settings.heightCm) }} kcal"
+                            buildAnnotatedString {
+                                append("${fmtW(ds.sumOf { it.v.min ?: 0.0 })} min")
+                                appendDiff(mk?.takeIf { it.field == FieldKey.MIN }?.diff)
+                                append(" · ${fmtF(fsd[1], ds[0].v.pace)} ${fsd[1].h} · ≈ ${ds.sumOf { kcalOf(e.exId, it.v, settings.weightKg, settings.heightCm) }} kcal")
+                            }
                         }
                         e.uni -> {
                             // Best set of each side, since left and right can differ.
-                            val tops = listOf(Side.L, Side.R).mapNotNull { sd -> ds.filter { it.side == sd }.maxByOrNull { it.v.weight ?: 0.0 }?.let { sd to it } }
-                            "${countSets(ds, { it.side })} sets · " + tops.joinToString(" · ") { (sd, t) -> "${sd.name} ${prevText(s, t.v.weight, t.v.reps, t.v.rpe)}" }
+                            val tops = settings.sideOrder().mapNotNull { sd -> ds.filter { it.side == sd }.maxWithOrNull(bestSet)?.let { sd to it } }
+                            val marked = tops.firstOrNull { (_, t) -> mk != null && e.sets.getOrNull(mk.setIndex)?.let { b -> b.v.weight == t.v.weight && b.v.reps == t.v.reps } == true }?.second
+                            buildAnnotatedString {
+                                append(countSets(ds, { it.side }).let { n -> "$n ${if (n == 1) "set" else "sets"}" })
+                                tops.forEach { (sd, t) ->
+                                    append(" · ${sd.name} ")
+                                    val m = if (t === marked) e.sets.getOrNull(mk!!.setIndex) else null
+                                    append(prevText(s, t.v.weight, t.v.reps, t.v.rpe, m?.let { diffAt(it, FieldKey.WEIGHT) }, m?.let { diffAt(it, FieldKey.REPS) }))
+                                }
+                            }
                         }
                         else -> {
-                            val top = ds.maxBy { it.v.weight ?: 0.0 }
-                            "${ds.size} sets · top ${prevText(s, top.v.weight, top.v.reps, top.v.rpe)}"
+                            val top = ds.maxWith(bestSet)
+                            val m = mk?.let { e.sets.getOrNull(it.setIndex) }?.takeIf { it.v.weight == top.v.weight && it.v.reps == top.v.reps }
+                            buildAnnotatedString {
+                                append("${ds.size} ${if (ds.size == 1) "set" else "sets"} · top ")
+                                append(prevText(s, top.v.weight, top.v.reps, top.v.rpe, m?.let { diffAt(it, FieldKey.WEIGHT) }, m?.let { diffAt(it, FieldKey.REPS) }))
+                            }
                         }
                     }
-                    val pr = progress[e.exId]
                     val logged = !e.skipped && ds.isNotEmpty()
                     val tappable = pr != null && pr.points.isNotEmpty()
                     TapRow(
@@ -134,7 +152,7 @@ fun SummaryScreen(s: AppState, d: Dispatch) {
                         }
                         if (logged && pr != null && pr.currentPoint != null) Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Sparkline(pr.points.takeLast(8).map { pr.value(it) })
-                            DeltaChip(Progress.delta(pr), unit)
+                            FirstTimeTag(Progress.delta(pr))
                         }
                         if (tappable) Ph(R.drawable.ph_caret_right, 14.dp, C.faint)
                     }
@@ -156,29 +174,9 @@ fun SummaryScreen(s: AppState, d: Dispatch) {
                     style = ts(12, C.dim, lineHeight = 18.sp),
                 )
             }
-            if (changed) {
-                val on = s.session.saveBack
-                val track by animateColorAsState(if (on) C.track else C.line2, tween(200), label = "track")
-                val knob by animateDpAsState(if (on) 21.dp else 3.dp, tween(200), label = "knob")
-                TapRow(
-                    { d { Logic.toggleSaveBack(it) } }, Modifier.rise(550 + a.exercises.size * 80).fillMaxWidth(), R14, C.card2, null, line(C.tintPress), gap = 14.dp,
-                    horizontal = Arrangement.spacedBy(14.dp),
-                ) {
-                    Column(Modifier.weight(1f).padding(start = 16.dp, top = 14.dp, bottom = 14.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(if (a.workoutId != null) "Update “${a.name}”" else "Save as a routine", style = ts(15, C.text, W5))
-                        Text(
-                            if (a.workoutId != null) "Use today’s exercises, sets, weights and rest times next time." else "Add this workout to your routines.",
-                            style = ts(12, C.muted, lineHeight = 17.4.sp),
-                        )
-                    }
-                    Box(Modifier.padding(end = 16.dp).width(44.dp).height(26.dp).background(track, RoundedCornerShape(13.dp)).border(line(C.faint), RoundedCornerShape(13.dp))) {
-                        Box(Modifier.offset(x = knob, y = 3.dp).size(20.dp).background(C.text, CircleShape))
-                    }
-                }
-            }
         }
         BottomBar(top = 24.dp) {
-            Tap({ d { Logic.doneSummary(it, now()) } }, Modifier.fillMaxWidth().height(50.dp), R8, C.primaryBg, C.tintPress, line(C.accent)) {
+            Tap({ d { Logic.pressDone(it, now()) } }, Modifier.fillMaxWidth().height(50.dp), R8, C.primaryBg, C.tintPress, line(C.accent)) {
                 Text("Done", style = ts(15, C.accent4, W5))
             }
         }
@@ -236,14 +234,20 @@ private fun SummaryStats(durSec: Double, sets: Int, vol: Long, k: Float, kcal: I
 }
 
 /** "60 × 8 @8", "BW × 8 · 2 RIR", … following the effort setting. */
-fun prevText(s: AppState, weight: Double?, reps: Double?, rpe: Double?): String {
+fun prevText(s: AppState, weight: Double?, reps: Double?, rpe: Double?, weightDiff: Double? = null, repsDiff: Double? = null): AnnotatedString = buildAnnotatedString {
     val ef = s.library.settings.effort
     val w = weight ?: 0.0
-    val base = (if (w != 0.0) fmtW(w) else "BW") + " × " + fmtW(reps ?: 0.0)
-    if (rpe == null || ef == app.gymcel.domain.Effort.OFF) return base
-    return base + when (ef) {
+    append(if (w != 0.0) fmtW(w) else "BW")
+    appendDiff(weightDiff)
+    append(" × " + fmtW(reps ?: 0.0))
+    appendDiff(repsDiff)
+    if (rpe == null || ef == app.gymcel.domain.Effort.OFF) return@buildAnnotatedString
+    append(when (ef) {
         app.gymcel.domain.Effort.RIR -> " · ${fmtW(10 - rpe)} RIR"
         app.gymcel.domain.Effort.BOTH -> " @${fmtW(rpe)} (${fmtW(10 - rpe)} RIR)"
         else -> " @${fmtW(rpe)}"
-    }
+    })
 }
+
+/** Heaviest set, then most reps at that weight — the same "best set" progress is measured on. */
+val bestSet = compareBy<app.gymcel.domain.ActiveSet> { it.v.weight ?: 0.0 }.thenBy { it.v.reps ?: 0.0 }

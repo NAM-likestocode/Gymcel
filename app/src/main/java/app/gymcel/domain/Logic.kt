@@ -12,6 +12,9 @@ sealed interface StartSource {
 
 data class Stats(val sets: Int, val vol: Long, val kcal: Int)
 
+/** The side unilateral sets start on. */
+private val AppState.first get() = library.settings.firstSide
+
 /**
  * Every state transition of the app as a pure function `(AppState, …) -> AppState`.
  * The UI layer only calls these; nothing here touches Android, so it can be fuzzed on the JVM.
@@ -99,7 +102,52 @@ object Logic {
     // ---------- settings ----------
 
     fun setEffort(s: AppState, e: Effort) = s.library { copy(settings = settings.copy(effort = e)) }
-    fun setUnit(s: AppState, u: WeightUnit) = s.library { copy(settings = settings.copy(unit = u)) }
+
+    /**
+     * Switching kg ↔ lb converts every weight in routines, history and the running workout. With logged
+     * workouts at stake it asks first, since rounding means switching back isn't always exact.
+     */
+    fun setUnit(s: AppState, u: WeightUnit, now: Long = 0): AppState {
+        if (u == s.library.settings.unit) return s
+        if (s.history.entries.isEmpty() && s.session.active == null) return convertUnit(s, u)
+        val to = unitLabel(u)
+        return s.ui {
+            copy(confirm = Confirm("Switch to $to?", "Every weight in your routines and history is converted to $to, rounded to the nearest ${if (u == WeightUnit.LB) "0.5 lb" else "0.25 kg"}.",
+                "Convert", ConfirmAction.ConvertUnit(u)))
+        }
+    }
+
+    fun convertWeight(w: Double, to: WeightUnit): Double =
+        if (to == WeightUnit.LB) Math.round(w * LB_PER_KG * 2) / 2.0 else Math.round(w / LB_PER_KG * 4) / 4.0
+
+    private fun convertUnit(s: AppState, u: WeightUnit): AppState {
+        if (u == s.library.settings.unit) return s
+        fun cv(v: SetValues) = if (v.weight == null) v else v.copy(weight = convertWeight(v.weight, u))
+        fun cvText(m: Map<FieldKey, String>) = m[FieldKey.WEIGHT]?.takeIf { hasText(it) }?.let { m + (FieldKey.WEIGHT to fmtW(convertWeight(num(it), u))) } ?: m
+        val hist = s.history.entries.map { h ->
+            val exs = h.exercises.map { e -> e.copy(sets = e.sets.map { it.copy(v = cv(it.v)) }) }
+            val vol = exs.filter { !isCardio(it.exId) }.sumOf { e -> e.sets.filter { it.done }.sumOf { (it.v.weight ?: 0.0) * (it.v.reps ?: 0.0) } }
+            h.copy(exercises = exs, vol = if (vol.isFinite()) Math.round(vol) else 0)
+        }
+        return s.copy(
+            library = s.library.copy(
+                settings = s.library.settings.copy(unit = u),
+                workouts = s.library.workouts.map { w -> w.copy(exercises = w.exercises.map { e -> e.copy(sets = e.sets.map { it.copy(v = cv(it.v)) }) }) },
+            ),
+            history = s.history.copy(entries = hist),
+            session = s.session.copy(
+                active = s.session.active?.let { a -> a.copy(exercises = a.exercises.map { e -> e.copy(sets = e.sets.map { it.copy(v = cv(it.v), prev = it.prev?.let(::cv), inp = cvText(it.inp)) }) }) },
+                draft = s.session.draft?.let { d -> d.copy(exercises = d.exercises.map { e -> e.copy(sets = e.sets.map { it.copy(orig = cv(it.orig), raw = cvText(it.raw)) }) }) },
+            ),
+        )
+    }
+    /** Which side goes first on unilateral exercises. Routines, the draft and a running workout are reordered to match. */
+    fun setFirstSide(s: AppState, side: Side): AppState {
+        if (side == s.first) return s
+        return s.library { copy(settings = settings.copy(firstSide = side), workouts = workouts.map { w -> w.copy(exercises = w.exercises.map { it.copy(sets = it.sets.sideOrdered(side)) }) }) }
+            .session { copy(draft = draft?.let { d -> d.copy(exercises = d.exercises.map { it.copy(sets = it.sets.sideOrdered(side)) }) }) }
+            .updA { a -> a.exercises.fold(a) { acc, e -> acc.withSets(e.key, e.sets.sideOrdered(side)) } }
+    }
     fun setWeightKg(s: AppState, kg: Double) =
         if (!kg.isFinite()) s else s.library { copy(settings = settings.copy(weightKg = kg.coerceIn(30.0, 300.0))) }
     fun setHeightCm(s: AppState, cm: Int) = s.library { copy(settings = settings.copy(heightCm = cm.coerceIn(120, 230))) }
@@ -126,6 +174,27 @@ object Logic {
         val l = byId(id)
         return if (c != null) CDEF.getValue(c).let { (m, p, l) -> mkC(id, m, p, l) }
         else mkS(id, 3, if (l.eq == "Bodyweight") 0.0 else 20.0, 10.0, null, DEFAULT_REST).copy(uni = l.uni).sidesFixed()
+    }
+
+    /** The sets logged the last time [exId] was done, newest workout first; null if it never was. */
+    private fun lastSets(s: AppState, exId: String): HistExercise? = s.history.entries.sortedByDescending { it.dateMs }
+        .firstNotNullOfOrNull { h -> h.exercises.firstOrNull { it.exId == exId && !it.skipped && it.sets.any { x -> x.done } } }
+
+    /**
+     * A new exercise for a routine or workout. It starts from what was logged for it last time (the
+     * exercise remembers its own weights and reps, whichever workout it was in), else from defaults.
+     */
+    fun newExFor(s: AppState, id: String): PlanExercise {
+        val last = lastSets(s, id) ?: return newEx(id)
+        val sets = if (last.uni) last.sets else last.sets.filter { it.done }
+        return PlanExercise(exId = id, rest = last.rest ?: defRest(id), uni = last.uni && !isCardio(id), sets = sets.take(MAX_SETS).map { PlanSet(v = it.v, side = it.side) }).sidesFixed()
+    }
+
+    /** What set number [n] (0-based, counted per side) of [last] was logged with; later sets repeat the last one. */
+    private fun remembered(last: HistExercise, side: Side?, n: Int): SetValues? {
+        val done = last.sets.filter { it.done }
+        val pool = done.filter { it.side == side }.ifEmpty { done }
+        return (pool.getOrNull(n) ?: pool.lastOrNull())?.v
     }
 
     fun newDraft(s: AppState): AppState {
@@ -182,19 +251,19 @@ object Logic {
 
     /** Unilateral on: every set becomes a left and a right set. Off: each pair goes back to one set. */
     fun draftUni(s: AppState, key: String) = s.updDraft { d ->
-        d.updEx(key) { e -> if (isCardio(e.exId)) e else e.copy(uni = !e.uni, sets = e.sets.withUni(!e.uni)) }
+        d.updEx(key) { e -> if (isCardio(e.exId)) e else e.copy(uni = !e.uni, sets = e.sets.withUni(!e.uni).sideOrdered(s.first)) }
     }
     fun draftRemove(s: AppState, key: String) = s.updDraft { d -> d.copy(exercises = d.exercises.filter { it.key != key }) }
     fun draftRest(s: AppState, key: String, delta: Int) = s.updDraft { d -> d.updEx(key) { it.copy(rest = (it.rest + delta).coerceIn(0, 600)) } }
     fun draftAddSet(s: AppState, key: String) = s.updDraft { d ->
-        d.updEx(key) { e -> e.copy(sets = addedSet(e.sets, e.uni) { last, side -> last?.copy(id = newId(), side = side) ?: DraftSet(side = side) }) }
+        d.updEx(key) { e -> e.copy(sets = addedSet(e.sets, e.uni, s.first) { last, side -> last?.copy(id = newId(), side = side) ?: DraftSet(side = side) }) }
     }
 
     /** One more set copied from the last one — for a unilateral exercise a left and a right one. */
-    private fun <T : Sided<T>> addedSet(sets: List<T>, uni: Boolean, mk: (last: T?, side: Side?) -> T): List<T> {
+    private fun <T : Sided<T>> addedSet(sets: List<T>, uni: Boolean, first: Side, mk: (last: T?, side: Side?) -> T): List<T> {
         if (!uni) return if (sets.size >= MAX_SETS) sets else sets + mk(sets.lastOrNull(), null)
         if (sets.size + 2 > MAX_SETS) return sets
-        return sets + mk(sets.lastOrNull { it.side == Side.L }, Side.L) + mk(sets.lastOrNull { it.side == Side.R }, Side.R)
+        return sets + mk(sets.lastOrNull { it.side == first }, first) + mk(sets.lastOrNull { it.side == first.other() }, first.other())
     }
     fun draftRemoveSet(s: AppState, key: String, setId: String) = s.updDraft { d ->
         d.updEx(key) { e -> if (e.sets.size > 1) e.copy(sets = e.sets.filter { it.id != setId }) else e }
@@ -225,7 +294,7 @@ object Logic {
         is StartSource.FromRoutine -> s.library.workouts.firstOrNull { it.id == src.id }?.let { start(s, it.name, it.exercises, it.id, now) } ?: s
         is StartSource.FromProgram -> BUILTIN.firstOrNull { it.id == src.id }?.let { start(s, it.name, it.exercises, null, now) } ?: s
         is StartSource.FromHistory -> s.history.entries.firstOrNull { it.id == src.id }?.let { h ->
-            start(s, h.name, h.exercises.map { e -> PlanExercise(exId = e.exId, rest = e.rest ?: defRest(e.exId), sets = e.sets.map { PlanSet(v = it.v, side = it.side) }, uni = e.uni) }, null, now)
+            start(s, h.name, h.exercises.map { e -> PlanExercise(exId = e.exId, rest = e.rest ?: defRest(e.exId), sets = e.sets.map { PlanSet(v = it.v, side = it.side) }, uni = e.uni) }, matchRoutine(s, h)?.id, now)
         } ?: s
         StartSource.Empty -> start(s, "Workout", emptyList(), null, now)
     }
@@ -233,9 +302,9 @@ object Logic {
     private fun defRest(exId: String) = if (isCardio(exId)) 60 else DEFAULT_REST
 
     private fun start(s: AppState, name: String, exs: List<PlanExercise>, workoutId: String?, now: Long): AppState {
-        val ae = exs.map { e -> ActiveExercise(exId = e.exId, rest = e.rest, uni = e.uni, sets = e.sets.map { ActiveSet(v = it.v, prev = it.v, side = it.side) }.normSides(e.uni)) }
+        val ae = exs.map { e -> ActiveExercise(exId = e.exId, rest = e.rest, uni = e.uni, sets = e.sets.map { ActiveSet(v = it.v, prev = it.v, side = it.side) }.normSides(e.uni).sideOrdered(s.first)) }
         val a = ActiveWorkout(workoutId = workoutId, name = name, start = now, exercises = ae, focus = ae.firstOrNull()?.key, sel = 0)
-        return s.session { copy(screen = Screen.ACTIVE, active = a, rest = null, saveBack = true, endedAt = null) }
+        return s.session { copy(screen = Screen.ACTIVE, active = a, rest = null, endedAt = null) }
             .ui { copy(menu = null, chooser = false, drawer = false, launching = false, sumT0 = null) }
     }
 
@@ -353,7 +422,7 @@ object Logic {
         val e = a.exercises.firstOrNull { it.key == key } ?: return@updA a
         if (isCardio(e.exId)) return@updA a
         // When joining a pair, keep the side that's been logged.
-        a.withSets(key, e.sets.withUni(!e.uni) { l, r -> !l.done && r.done }).updEx(key) { it.copy(uni = !e.uni) }
+        a.withSets(key, e.sets.withUni(!e.uni) { l, r -> !l.done && r.done }.sideOrdered(s.first)).updEx(key) { it.copy(uni = !e.uni) }
     }
 
     /** Replaces the sets of [key], keeping the selected set selected when it survives. */
@@ -393,7 +462,7 @@ object Logic {
 
     fun addSet(s: AppState, key: String) = s.updA { a ->
         val e = a.exercises.firstOrNull { it.key == key } ?: return@updA a
-        val ne = e.copy(sets = addedSet(e.sets, e.uni) { last, side -> ActiveSet(v = last?.v ?: e.sets.lastOrNull()?.v ?: SetValues(), side = side) })
+        val ne = e.copy(sets = addedSet(e.sets, e.uni, s.first) { last, side -> ActiveSet(v = last?.v ?: e.sets.lastOrNull()?.v ?: SetValues(), side = side) })
         if (ne.sets.size == e.sets.size) return@updA a
         a.updEx(key) { ne }.copy(focus = key, sel = firstOpen(ne))
     }
@@ -594,22 +663,29 @@ object Logic {
     fun pickFromSheet(s: AppState, id: String): AppState {
         val sh = s.ui.sheet ?: return s
         val out = when (sh.mode) {
-            SheetMode.DRAFT -> s.updDraft { d -> if (d.exercises.size >= MAX_EXERCISES) d else d.copy(exercises = d.exercises + toDraftEx(s, newEx(id))) }
+            SheetMode.DRAFT -> s.updDraft { d -> if (d.exercises.size >= MAX_EXERCISES) d else d.copy(exercises = d.exercises + toDraftEx(s, newExFor(s, id))) }
             SheetMode.ACTIVE -> s.updA { a ->
                 if (a.exercises.size >= MAX_EXERCISES) return@updA a
-                val n = newEx(id)
-                val e = ActiveExercise(exId = id, rest = n.rest, uni = n.uni, sets = n.sets.map { ActiveSet(v = it.v, side = it.side) })
+                val n = newExFor(s, id)
+                val e = ActiveExercise(exId = id, rest = n.rest, uni = n.uni, sets = n.sets.map { ActiveSet(v = it.v, prev = it.v, side = it.side) }.sideOrdered(s.first))
                 a.copy(exercises = a.exercises + e, focus = e.key, sel = 0)
             }
             SheetMode.SWAP -> s.updA { a ->
                 a.updEx(sh.key ?: return@updA a) { e ->
                     val sameKind = isCardio(e.exId) == isCardio(id) && (!isCardio(id) || byId(e.exId).cal == byId(id).cal)
                     val uni = byId(id).uni
-                    if (sameKind) e.copy(exId = id, uni = uni, sets = e.sets.map { it.copy(prev = null) }.withUni(uni) { l, r -> !l.done && r.done })
+                    val swapped = if (sameKind) e.copy(exId = id, uni = uni, sets = e.sets.map { it.copy(prev = null) }.withUni(uni) { l, r -> !l.done && r.done }.sideOrdered(s.first))
                     else {
                         val n = newEx(id)
-                        e.copy(exId = id, rest = n.rest, uni = n.uni, sets = e.sets.map { it.copy(v = n.sets[0].v, inp = emptyMap(), prev = null) }.withUni(n.uni))
+                        e.copy(exId = id, rest = n.rest, uni = n.uni, sets = e.sets.map { it.copy(v = n.sets[0].v, inp = emptyMap(), prev = null) }.withUni(n.uni).sideOrdered(s.first))
                     }
+                    // Sets still to do take the weights and reps this exercise was last logged with.
+                    val last = lastSets(s, id) ?: return@updEx swapped
+                    val nums = setNumbers(swapped.sets.map { it.side })
+                    swapped.copy(sets = swapped.sets.mapIndexed { i, x ->
+                        val v = if (x.done) null else remembered(last, x.side, nums[i] - 1)
+                        if (v == null) x else x.copy(v = v, prev = v, inp = emptyMap())
+                    })
                 }
             }
         }
@@ -618,13 +694,85 @@ object Logic {
 
     // ---------- finishing ----------
 
+    private fun shape(exId: String, uni: Boolean, sides: List<Side?>) = Triple(exId, uni, sides.groupingBy { it }.eachCount())
+
+    /**
+     * True when the finished workout isn't built like its routine any more: other exercises, another
+     * order, a different number of sets or unilateral switched. New weights, reps and rest times don't
+     * count: those are saved to the routine anyway. A workout without a routine counts once it has exercises.
+     */
     fun summaryChanged(s: AppState): Boolean {
         val a = s.session.active ?: return false
         if (a.exercises.isEmpty()) return false
-        val id = a.workoutId ?: return true
-        val w = s.library.workouts.firstOrNull { it.id == id } ?: return true
-        return w.exercises.map { e -> listOf(e.exId, e.rest, e.uni, e.sets.map { it.v to it.side }) } !=
-            a.exercises.map { e -> listOf(e.exId, e.rest, e.uni, e.sets.map { it.v to it.side }) }
+        val w = s.library.workouts.firstOrNull { it.id == a.workoutId } ?: return true
+        return w.exercises.map { e -> shape(e.exId, e.uni, e.sets.map { it.side }) } != a.exercises.map { e -> shape(e.exId, e.uni, e.sets.map { it.side }) }
+    }
+
+    /** What's different from the routine, in words, for the question asked when finishing. */
+    fun routineChanges(s: AppState): List<String> {
+        val a = s.session.active ?: return emptyList()
+        val w = s.library.workouts.firstOrNull { it.id == a.workoutId } ?: return emptyList()
+        fun names(ids: List<String>) = ids.take(3).joinToString(", ") { byId(it).name } + (if (ids.size > 3) " and ${ids.size - 3} more" else "")
+        val was = w.exercises.map { it.exId }
+        val now = a.exercises.map { it.exId }
+        val added = now.toMutableList().also { l -> was.forEach { l.remove(it) } }
+        val removed = was.toMutableList().also { l -> now.forEach { l.remove(it) } }
+        val out = ArrayList<String>()
+        if (added.isNotEmpty()) out += "Added: ${names(added)}"
+        if (removed.isNotEmpty()) out += "Removed: ${names(removed)}"
+        val sets = pairs(w, a).filter { (pe, ae) -> pe.uni != ae.uni || countSets(pe.sets, { it.side }) != countSets(ae.sets, { it.side }) }
+            .map { (pe, ae) -> if (pe.uni != ae.uni) "${byId(ae.exId).name}: one side at a time ${if (ae.uni) "on" else "off"}"
+                else "${byId(ae.exId).name}: ${countSets(ae.sets, { it.side })} sets instead of ${countSets(pe.sets, { it.side })}" }
+        out += sets
+        if (out.isEmpty() && was != now) out += "The exercises are in a different order"
+        return out
+    }
+
+    /** Each routine exercise with today's exercise of the same kind: the first with the first, the second with the second … */
+    private fun pairs(w: Routine, a: ActiveWorkout): List<Pair<PlanExercise, ActiveExercise>> {
+        val seen = HashMap<String, Int>()
+        return w.exercises.mapNotNull { pe ->
+            val n = seen.merge(pe.exId, 1, Int::plus)!! - 1
+            a.exercises.filter { it.exId == pe.exId }.getOrNull(n)?.let { pe to it }
+        }
+    }
+
+    /**
+     * The routine with today's numbers: every set that was logged hands its weight, reps (…) to the same
+     * set of the same exercise, and rest times carry over. Which exercises and how many sets stays as it was.
+     */
+    private fun withLogged(w: Routine, a: ActiveWorkout): Routine {
+        val today = pairs(w, a).associate { (pe, ae) -> pe.key to ae }
+        val exs = w.exercises.map { pe ->
+            val ae = today[pe.key]?.takeIf { !it.skipped && it.uni == pe.uni } ?: return@map pe
+            val nums = setNumbers(pe.sets.map { it.side })
+            val sets = pe.sets.mapIndexed { i, ps ->
+                val x = ae.sets.filter { it.side == ps.side }.getOrNull(nums[i] - 1)
+                if (x != null && x.done && x.v != ps.v) ps.copy(v = x.v) else ps
+            }
+            if (sets == pe.sets && ae.rest == pe.rest) pe else pe.copy(sets = sets, rest = ae.rest)
+        }
+        return if (exs == w.exercises) w else w.copy(exercises = exs)
+    }
+
+    /**
+     * "Done" on the summary. A workout built differently from its routine (or one without a routine) first
+     * asks whether the routine should follow; everything else is saved straight away.
+     */
+    fun pressDone(s: AppState, now: Long): AppState {
+        val a = s.session.active ?: return go(s, Screen.HOME)
+        if (!summaryChanged(s) || stats(s, a).sets == 0) return doneSummary(s, now)
+        val w = s.library.workouts.firstOrNull { it.id == a.workoutId }
+        val c = if (w != null) Confirm(
+            "Update “${w.name}”?",
+            "Today wasn’t the routine as saved.\n" + routineChanges(s).let { ch -> ch.take(4).map { "• $it" } + listOfNotNull("• and ${ch.size - 4} more".takeIf { ch.size > 4 }) }.joinToString("\n") +
+                "\n\nUpdate the routine to match today, or keep it as it was? Your weights and reps are saved either way.",
+            "Update", ConfirmAction.Finish(true), "Keep as it was", ConfirmAction.Finish(false),
+        ) else Confirm(
+            "Save as a routine?", "Add “${a.name}” to your routines so you can start it again.",
+            "Save", ConfirmAction.Finish(true), "Not now", ConfirmAction.Finish(false),
+        )
+        return s.ui { copy(confirm = c) }
     }
 
     fun stats(s: AppState, a: ActiveWorkout): Stats {
@@ -656,8 +804,6 @@ object Logic {
     fun openExStats(s: AppState, exId: String) = s.ui { copy(exStats = exId) }
     fun closeExStats(s: AppState) = s.ui { copy(exStats = null) }
 
-    fun toggleSaveBack(s: AppState) = s.session { copy(saveBack = !saveBack) }
-
     /** Seconds from [start] to [end]; a workout over [AUTO_FINISH_MS] was left running and counts as [AUTO_DURATION_SEC]. */
     fun durationSec(start: Long, end: Long): Long {
         val ms = max(0L, end - start)
@@ -665,24 +811,36 @@ object Logic {
     }
 
     /**
+     * Length of [a] when it ends at [end]. A reopened workout keeps the time it already had and adds what
+     * was spent since reopening; only that new stretch can count as "left running".
+     */
+    fun durationSec(a: ActiveWorkout, end: Long): Long {
+        val since = a.since ?: return durationSec(a.start, end)
+        val added = max(0L, end - since)
+        return (max(0L, since - a.start) / 1000 + if (added > AUTO_FINISH_MS) 0 else added / 1000).coerceAtMost(MAX_DURATION_SEC)
+    }
+
+    /**
      * A workout left running for over 5 hours (or a summary left open that long) is finished on its own:
-     * saved with a 2 hour duration, or dropped if nothing was logged. Routines aren't touched.
+     * saved with a 2 hour duration (a reopened one keeps the duration it had), or dropped if nothing was
+     * logged. The routine keeps its exercises; logged weights and reps reach it as always.
      * Returns null when nothing needs to happen.
      */
     fun autoFinish(s: AppState, now: Long): AppState? {
         val a = s.session.active ?: return null
         val ended = s.session.endedAt
-        val stale = if (ended == null) now - a.start > AUTO_FINISH_MS else now - ended > AUTO_FINISH_MS
+        val stale = now - (ended ?: a.since ?: a.start) > AUTO_FINISH_MS
         if (!stale) return null
         val screen = s.session.screen
-        val prepared = s.session { copy(endedAt = ended ?: (a.start + AUTO_DURATION_SEC * 1000), saveBack = false) }
-        val saved = doneSummary(prepared, now).session { copy(saveBack = true) }
+        val prepared = s.session { copy(endedAt = ended ?: a.since ?: (a.start + AUTO_DURATION_SEC * 1000)) }
+        val saved = doneSummary(prepared, now)
         val kept = saved.history.entries.size > s.history.entries.size || a.histId != null
         val sheet = s.ui.sheet?.takeIf { it.mode == SheetMode.DRAFT }
         return saved
             .session { copy(screen = if (screen == Screen.ACTIVE || screen == Screen.SUMMARY) Screen.HOME else screen) }
             .ui {
-                copy(sheet = sheet, toast = if (kept) Toast("“${a.name}” was still running, so it was finished and saved. Change its time in History.", now) else toast)
+                copy(sheet = sheet, confirm = confirm?.takeIf { it.action !is ConfirmAction.Finish },
+                    toast = if (kept) Toast("“${a.name}” was still running, so it was finished and saved. Change its time in History.", now) else toast)
             }
     }
 
@@ -706,7 +864,11 @@ object Logic {
         return s.copy(history = s.history.copy(entries = s.history.entries.map { if (it.id == id) it.copy(durSec = v) else it })).ui { copy(durEdit = null) }
     }
 
-    fun doneSummary(s: AppState, now: Long): AppState {
+    /**
+     * Saves the finished workout to history. Logged weights, reps and rest times always go to the routine;
+     * with [updateRoutine] the routine also takes over today's exercises and sets (or is created).
+     */
+    fun doneSummary(s: AppState, now: Long, updateRoutine: Boolean = false): AppState {
         val a = s.session.active ?: return go(s, Screen.HOME)
         val st = stats(s, a)
         val endedAt = s.session.endedAt ?: now
@@ -715,14 +877,17 @@ object Logic {
         val existing = a.histId?.let { id -> s.history.entries.firstOrNull { it.id == id } }
         val hist = HistoryEntry(
             id = existing?.id ?: newId(), name = a.name, dateMs = existing?.dateMs ?: a.histDate ?: a.start,
-            durSec = durationSec(a.start, endedAt), sets = st.sets, vol = st.vol, kcal = st.kcal, exercises = hex,
+            durSec = durationSec(a, endedAt), sets = st.sets, vol = st.vol, kcal = st.kcal, exercises = hex,
         )
 
         var lib = s.library
-        if (summaryChanged(s) && s.session.saveBack) {
-            val ws = lib.workouts
-            lib = if (a.workoutId != null && ws.any { it.id == a.workoutId }) lib.copy(workouts = ws.map { if (it.id == a.workoutId) it.copy(exercises = ex) else it })
-            else Routine(newId(), a.name, ex).let { r -> lib.copy(workouts = listOf(r) + ws, defaultId = lib.defaultId ?: r.id) }
+        val ws = lib.workouts
+        val linked = ws.any { it.id == a.workoutId }
+        lib = when {
+            linked && updateRoutine && summaryChanged(s) -> lib.copy(workouts = ws.map { if (it.id == a.workoutId) it.copy(exercises = ex) else it })
+            linked -> lib.copy(workouts = ws.map { if (it.id == a.workoutId) withLogged(it, a) else it })
+            updateRoutine && a.exercises.isNotEmpty() -> Routine(newId(), a.name, ex).let { r -> lib.copy(workouts = listOf(r) + ws, defaultId = lib.defaultId ?: r.id) }
+            else -> lib
         }
         val entries = when {
             existing != null -> s.history.entries.map { if (it.id == existing.id) hist else it }
@@ -791,6 +956,27 @@ object Logic {
 
     fun confirmCancel(s: AppState) = s.ui { copy(confirm = null) }
 
+    /** The dialog's second button: plain "Cancel" unless the question has a second answer. */
+    fun confirmAlt(s: AppState, now: Long): AppState {
+        val alt = s.ui.confirm?.altAction ?: return confirmCancel(s)
+        return confirmOk(s.ui { copy(confirm = confirm?.copy(action = alt)) }, now)
+    }
+
+    // ---------- backup ----------
+
+    fun toast(s: AppState, text: String, now: Long) = s.ui { copy(toast = Toast(text, now)) }
+
+    /** Asks before a backup file replaces everything on this phone. [b] is null when the file couldn't be read as one. */
+    fun askRestoreBackup(s: AppState, b: BackupFile?, now: Long): AppState {
+        if (b == null) return toast(s, "That file isn’t a Gymcel backup.", now)
+        val live = liveActive(s) != null
+        return s.ui {
+            copy(confirm = Confirm("Restore this backup?", "Everything on this phone (routines, exercises, settings and history) is replaced with the backup from ${fmtDate(b.exportedAt, now)}: " +
+                "${b.library.workouts.size} routines and ${b.history.entries.size} workouts." + (if (live) " Your workout in progress will be discarded." else "") + " This can’t be undone.",
+                "Replace", ConfirmAction.RestoreBackup(b)))
+        }
+    }
+
     fun confirmOk(s: AppState, now: Long): AppState {
         val c = s.ui.confirm ?: return s
         val s0 = s.ui { copy(confirm = null) }
@@ -809,6 +995,12 @@ object Logic {
                     .ui { copy(toast = Toast("“${m.name}” restored to ${fmtDate(h.dateMs, now)}’s version", now, routines = true)) }
             }
             is ConfirmAction.ContinueHistory -> reopen(s0, act.histId, now)
+            is ConfirmAction.Finish -> doneSummary(s0, now, act.updateRoutine)
+            is ConfirmAction.ConvertUnit -> convertUnit(s0, act.unit)
+            is ConfirmAction.RestoreBackup -> sanitize(AppState(
+                library = act.backup.library, history = act.backup.history, session = SessionData(screen = Screen.PROFILE),
+                ui = UiState(toast = Toast("Backup restored", now)),
+            ))
             is ConfirmAction.DeleteHistory -> {
                 val next = s0.history.entries.filter { it.id != act.histId }
                 val back = if (s0.session.screen == Screen.HIST_DETAIL && s0.session.histId == act.histId) go(s0, Screen.HISTORY) else s0
@@ -831,8 +1023,8 @@ object Logic {
                 sets = e.sets.map { ActiveSet(v = it.v, done = it.done, note = it.note, prev = it.v, side = it.side) }.normSides(e.uni))
         }
         val fe = exs.firstOrNull { e -> !e.skipped && e.sets.any { !it.done } } ?: exs.firstOrNull()
-        val a = ActiveWorkout(match?.id, h.name, now - h.durSec * 1000, h.id, h.dateMs, exs, fe?.key, fe?.let { firstOpen(it) } ?: 0)
-        return s.session { copy(screen = Screen.ACTIVE, active = a, rest = null, saveBack = true, endedAt = null) }
+        val a = ActiveWorkout(match?.id, h.name, now - h.durSec * 1000, h.id, h.dateMs, exs, fe?.key, fe?.let { firstOpen(it) } ?: 0, since = now)
+        return s.session { copy(screen = Screen.ACTIVE, active = a, rest = null, endedAt = null) }
             .ui { copy(menu = null, toast = null, sumT0 = null) }
     }
 
@@ -872,6 +1064,7 @@ object Logic {
         return if (out == s) s else out
     }
 
+    const val LB_PER_KG = 2.20462
     const val AUTO_FINISH_MS = 5 * 3600_000L
     const val AUTO_DURATION_SEC = 2 * 3600L
     const val MAX_DURATION_SEC = 12 * 3600L

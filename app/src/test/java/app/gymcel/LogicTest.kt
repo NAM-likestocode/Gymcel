@@ -7,6 +7,7 @@ import app.gymcel.domain.Logic
 import app.gymcel.domain.Screen
 import app.gymcel.domain.SheetMode
 import app.gymcel.domain.StartSource
+import app.gymcel.domain.WeightUnit
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -96,8 +97,10 @@ class LogicTest {
         s = Logic.complete(s, t0 + 60_000)
         s = Logic.finish(s, t0 + 3_600_000)
         assertEquals(Screen.SUMMARY, s.session.screen)
-        assertTrue(Logic.summaryChanged(s))
-        s = Logic.doneSummary(s, t0 + 3_700_000)
+        // New numbers alone don't change what the routine is, so nothing is asked.
+        assertFalse(Logic.summaryChanged(s))
+        s = Logic.pressDone(s, t0 + 3_700_000)
+        assertNull(s.ui.confirm)
         assertEquals(Screen.HOME, s.session.screen)
         assertNull(s.session.active)
         val h = s.history.entries.single()
@@ -107,14 +110,95 @@ class LogicTest {
         assertEquals(65.0, s.library.workouts.first { it.id == "w1" }.exercises[0].sets[0].v.weight!!, 0.0)
     }
 
-    @Test fun saveBackOffLeavesRoutineAlone() {
+    /** Swaps bench for the dumbbell press, logs it at 30 kg and adds a set to incline, then finishes. */
+    private fun rebuiltWorkout(): AppState {
         var s = started()
-        val e = s.session.active!!.exercises[0]
-        s = Logic.activeCell(s, e.key, e.sets[0].id, FieldKey.WEIGHT, "65")
+        val bench = s.session.active!!.exercises[0]
+        s = Logic.pickFromSheet(Logic.openSheet(s, SheetMode.SWAP, bench.key), "db_bench")
+        s = Logic.activeCell(s, bench.key, bench.sets[0].id, FieldKey.WEIGHT, "30")
         s = Logic.complete(s, t0)
-        s = Logic.toggleSaveBack(Logic.finish(s, t0 + 1000))
+        val incline = s.session.active!!.exercises[1]
+        s = Logic.activeCell(s, incline.key, incline.sets[0].id, FieldKey.WEIGHT, "24")
+        s = Logic.toggleSet(s, incline.key, incline.sets[0].id, t0 + 1)
+        return Logic.finish(s, t0 + 1000)
+    }
+
+    @Test fun rebuiltWorkoutAsksAndKeepingTheRoutineStillSavesTheNumbers() {
+        var s = Logic.pressDone(rebuiltWorkout(), t0 + 2000)
+        val c = s.ui.confirm!!
+        assertTrue(c.body.contains("Added: ") && c.body.contains("Removed: Bench Press"))
+        assertEquals(Screen.SUMMARY, s.session.screen) // nothing saved until answered
+        s = Logic.confirmAlt(s, t0 + 3000) // "Keep as it was"
+        assertEquals(Screen.HOME, s.session.screen)
+        assertEquals(1, s.history.entries.size)
+        val w = s.library.workouts.first { it.id == "w1" }
+        assertEquals(listOf("bench", "incline", "ohp", "pushdown"), w.exercises.map { it.exId })
+        assertEquals(60.0, w.exercises[0].sets[0].v.weight!!, 0.0) // bench wasn't done today
+        assertEquals(24.0, w.exercises[1].sets[0].v.weight!!, 0.0) // incline was, at a new weight
+        assertEquals(22.0, w.exercises[1].sets[1].v.weight!!, 0.0) // … but only the set that was logged
+    }
+
+    @Test fun rebuiltWorkoutCanUpdateTheRoutine() {
+        var s = Logic.pressDone(rebuiltWorkout(), t0 + 2000)
+        s = Logic.confirmOk(s, t0 + 3000)
+        assertEquals(listOf("db_bench", "incline", "ohp", "pushdown"), s.library.workouts.first { it.id == "w1" }.exercises.map { it.exId })
+        // Dismissing the question instead leaves the summary open.
+        assertEquals(Screen.SUMMARY, Logic.confirmCancel(Logic.pressDone(rebuiltWorkout(), t0)).session.screen)
+    }
+
+    @Test fun exercisesRememberWhatWasLoggedLastTime() {
+        var s = Logic.confirmAlt(Logic.pressDone(rebuiltWorkout(), t0 + 2000), t0 + 3000)
+        // Next time the press is swapped in, it comes with the 30 kg from before instead of bench's 60.
+        s = Logic.requestStart(s, StartSource.FromRoutine("w1"), t0 + 86_400_000)
+        val bench = s.session.active!!.exercises[0]
+        s = Logic.pickFromSheet(Logic.openSheet(s, SheetMode.SWAP, bench.key), "db_bench")
+        assertEquals(listOf(30.0, 30.0, 30.0), s.session.active!!.exercises[0].sets.map { it.v.weight })
+        // And when it's added to a workout or routine it starts from that session's sets.
+        assertEquals(listOf(30.0), Logic.newExFor(s, "db_bench").sets.map { it.v.weight })
+        assertEquals(3, Logic.newExFor(s, "squat").sets.size)
+    }
+
+    @Test fun workoutWithoutARoutineAsksToBecomeOne() {
+        var s = Logic.requestStart(fresh(), StartSource.Empty, t0)
+        s = Logic.pickFromSheet(Logic.openSheet(s, SheetMode.ACTIVE), "bench")
+        s = Logic.finish(Logic.complete(s, t0 + 1), t0 + 1000)
+        s = Logic.pressDone(s, t0 + 2000)
+        assertEquals("Save as a routine?", s.ui.confirm!!.title)
+        assertEquals(4, Logic.confirmAlt(s, t0 + 3000).library.workouts.size)
+        assertEquals(5, Logic.confirmOk(s, t0 + 3000).library.workouts.size)
+    }
+
+    @Test fun switchingUnitsConvertsEveryWeight() {
+        var s = started()
+        s = Logic.finish(Logic.complete(s, t0), t0 + 1000)
         s = Logic.doneSummary(s, t0 + 2000)
-        assertEquals(60.0, s.library.workouts.first { it.id == "w1" }.exercises[0].sets[0].v.weight!!, 0.0)
+        s = Logic.setUnit(s, WeightUnit.LB, t0)
+        assertEquals(WeightUnit.KG, s.library.settings.unit) // asks first: there's history
+        s = Logic.confirmOk(s, t0)
+        assertEquals(WeightUnit.LB, s.library.settings.unit)
+        assertEquals(132.5, s.library.workouts[0].exercises[0].sets[0].v.weight!!, 0.0) // 60 kg
+        assertEquals(132.5, s.history.entries[0].exercises[0].sets[0].v.weight!!, 0.0)
+        assertEquals(1060L, s.history.entries[0].vol) // 132.5 × 8
+        s = Logic.confirmOk(Logic.setUnit(s, WeightUnit.KG, t0), t0)
+        assertEquals(60.0, s.library.workouts[0].exercises[0].sets[0].v.weight!!, 0.0)
+        assertEquals(22.0, s.library.workouts[0].exercises[1].sets[0].v.weight!!, 0.0)
+        assertEquals(480L, s.history.entries[0].vol)
+    }
+
+    @Test fun backupBringsEverythingBack() {
+        var s = started()
+        s = Logic.doneSummary(Logic.finish(Logic.complete(s, t0), t0 + 1000), t0 + 2000)
+        val file = app.gymcel.data.Backup.encode(s, t0)
+        assertNull(app.gymcel.data.Backup.decode("{\"hello\": 1}"))
+        assertNull(app.gymcel.data.Backup.decode("not json"))
+        assertTrue(Logic.askRestoreBackup(fresh(), null, t0).ui.toast!!.text.contains("backup"))
+        var other = Logic.requestStart(AppState(), StartSource.Empty, t0)
+        other = Logic.askRestoreBackup(other, app.gymcel.data.Backup.decode(file), t0)
+        assertNull(other.session.active?.takeIf { other.ui.confirm == null })
+        other = Logic.confirmOk(other, t0)
+        assertEquals(s.library, other.library)
+        assertEquals(s.history, other.history)
+        assertNull(other.session.active)
     }
 
     @Test fun emptySessionsDontLitterHistory() {

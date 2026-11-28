@@ -6,7 +6,7 @@ Native Android (Kotlin + Jetpack Compose) workout tracker.
 
 ```sh
 ./gradlew assembleDebug            # app/build/outputs/apk/debug/app-debug.apk
-./gradlew assembleRelease          # minified, debug-signed (swap in a real keystore before publishing)
+./gradlew assembleRelease          # minified, signed with the key keystore.properties points at (debug key if missing)
 ./gradlew testDebugUnitTest        # logic, persistence and stress tests
 ```
 

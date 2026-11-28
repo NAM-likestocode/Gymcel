@@ -47,6 +47,19 @@ fun <T : Sided<T>> List<T>.withUni(uni: Boolean, preferRight: (l: T, r: T) -> Bo
 fun <T : Sided<T>> List<T>.normSides(uni: Boolean): List<T> =
     if (uni) split() else if (any { it.side != null }) map { it.sided(null) } else this
 
+/**
+ * Puts each left/right pair in the order the user does them — [first] side, then the other — keeping
+ * pairs in their order. Lists that aren't fully sided (two-sided exercises) are left as they are.
+ */
+fun <T : Sided<T>> List<T>.sideOrdered(first: Side): List<T> {
+    if (isEmpty() || any { it.side == null }) return this
+    val a = filter { it.side == first }
+    val b = filter { it.side != first }
+    val out = ArrayList<T>(size)
+    for (n in 0 until maxOf(a.size, b.size)) { a.getOrNull(n)?.let(out::add); b.getOrNull(n)?.let(out::add) }
+    return if (out == this) this else out
+}
+
 /** The number shown for each set: 1, 2, 3 … or, counted per side, 1, 1, 2, 2 … */
 fun setNumbers(sides: List<Side?>): List<Int> {
     var l = 0

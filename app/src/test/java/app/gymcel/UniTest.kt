@@ -45,6 +45,31 @@ class UniTest {
         assertTrue(seedLibrary().workouts.first { it.id == "fbeod" }.exercises.first { it.exId == "leg_ext_uni" }.uni)
     }
 
+    @Test fun rightFirstPutsTheRightSetFirstInEveryPair() {
+        var s = Logic.setFirstSide(fresh(), R)
+        s = Logic.requestStart(s, StartSource.FromRoutine("w1"), 0)
+        val key = s.ex(0).key
+        s = Logic.toggleUni(s, key)
+        assertEquals(listOf(R, L, R, L, R, L), s.ex(0).sets.map { it.side })
+        assertEquals(listOf("1R", "1L", "2R", "2L", "3R", "3L"), s.ex(0).sets.indices.map { setLabel(s.ex(0).sets.map { it.side }, it) })
+        s = Logic.addSet(s, key)
+        assertEquals(listOf(R, L), s.ex(0).sets.takeLast(2).map { it.side })
+    }
+
+    @Test fun changingTheFirstSideReordersRoutinesAndTheRunningWorkout() {
+        var s = Logic.requestStart(fresh(), StartSource.FromRoutine("w1"), 0)
+        s = Logic.toggleUni(s, s.ex(0).key)
+        s = Logic.setFirstSide(s, R)
+        assertEquals(listOf(R, L, R, L, R, L), s.ex(0).sets.map { it.side })
+        s = Logic.doneSummary(Logic.finish(s, 1000), 2000, updateRoutine = true)
+        // The saved routine is right-first too, so starting it again doesn't count as a change.
+        s = Logic.requestStart(s, StartSource.FromRoutine("w1"), 3000)
+        assertEquals(listOf(R, L, R, L, R, L), s.ex(0).sets.map { it.side })
+        assertFalse(Logic.summaryChanged(s))
+        s = Logic.setFirstSide(s, L)
+        assertEquals(listOf(L, R, L, R, L, R), s.library.workouts.first { it.id == "w1" }.exercises[0].sets.map { it.side })
+    }
+
     @Test fun switchingOnGivesEverySetALeftAndARight() {
         var s = Logic.requestStart(fresh(), StartSource.FromRoutine("w1"), 0)
         val key = s.ex(0).key
@@ -120,7 +145,7 @@ class UniTest {
         s = Logic.complete(s, 1)
         s = Logic.finish(s, 2)
         assertTrue(Logic.summaryChanged(s))
-        s = Logic.doneSummary(s, 3)
+        s = Logic.doneSummary(s, 3, updateRoutine = true)
         val saved = s.library.workouts.first { it.id == "w1" }.exercises[0]
         assertTrue(saved.uni)
         assertEquals(listOf(L, R, L, R, L, R), saved.sets.map { it.side })

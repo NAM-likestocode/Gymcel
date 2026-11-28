@@ -139,6 +139,8 @@ data class ActiveWorkout(
     val exercises: List<ActiveExercise> = emptyList(),
     val focus: String? = null,
     val sel: Int = 0,
+    /** When a saved workout was reopened; [start] is then backdated by the time it already had. */
+    val since: Long? = null,
 )
 
 @Serializable
@@ -171,7 +173,12 @@ data class Settings(
     val unit: WeightUnit = WeightUnit.KG,
     val weightKg: Double = 80.0,
     val heightCm: Int = 178,
+    /** Which side of a unilateral exercise is done first. */
+    val firstSide: Side = Side.L,
 )
+
+/** Both sides, the one done first first. */
+fun Settings.sideOrder() = listOf(firstSide, firstSide.other())
 
 @Serializable
 data class LibraryData(
@@ -193,6 +200,10 @@ data class CustomExercise(
     val archived: Boolean = false,
 )
 
+/** Everything worth keeping, as one file the user can save somewhere and bring back later. */
+@Serializable
+data class BackupFile(val app: String = "", val format: Int = 1, val exportedAt: Long = 0, val library: LibraryData = LibraryData(), val history: HistoryData = HistoryData())
+
 @Serializable
 data class HistoryData(val version: Int = 1, val entries: List<HistoryEntry> = emptyList())
 
@@ -204,7 +215,6 @@ data class SessionData(
     val active: ActiveWorkout? = null,
     val rest: RestTimer? = null,
     val draft: Draft? = null,
-    val saveBack: Boolean = true,
     val endedAt: Long? = null,
     val histId: String? = null,
 )
@@ -223,9 +233,14 @@ sealed interface ConfirmAction {
     data class DeleteRoutine(val routineId: String) : ConfirmAction
     data class DeleteHistory(val histId: String) : ConfirmAction
     data class DeleteExercise(val id: String) : ConfirmAction
+    /** Saves the finished workout; [updateRoutine] also makes the routine match it (or creates one). */
+    data class Finish(val updateRoutine: Boolean) : ConfirmAction
+    data class ConvertUnit(val unit: WeightUnit) : ConfirmAction
+    data class RestoreBackup(val backup: BackupFile) : ConfirmAction
 }
 
-data class Confirm(val title: String, val body: String, val ok: String, val action: ConfirmAction)
+/** A question with "Cancel" and [ok]. With [alt] the second button is another answer ([altAction]) instead of Cancel. */
+data class Confirm(val title: String, val body: String, val ok: String, val action: ConfirmAction, val alt: String? = null, val altAction: ConfirmAction? = null)
 
 /** A short notice. [routines] adds a "View" button that opens Routines. */
 data class Toast(val text: String, val id: Long, val routines: Boolean = false)

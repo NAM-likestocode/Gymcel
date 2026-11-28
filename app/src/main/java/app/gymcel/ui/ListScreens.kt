@@ -36,6 +36,15 @@ import app.gymcel.R
 import app.gymcel.domain.AppState
 import app.gymcel.domain.Effort
 import app.gymcel.domain.Logic
+import app.gymcel.data.Backup
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.platform.LocalContext
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import app.gymcel.domain.Side
 import app.gymcel.domain.StartSource
 import app.gymcel.domain.WeightUnit
 import app.gymcel.domain.fmtDate
@@ -210,8 +219,8 @@ fun ProfileScreen(s: AppState, d: Dispatch) {
             }
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("UNITS", style = Eyebrow)
-                Segmented(listOf(WeightUnit.KG to "kg", WeightUnit.LB to "lb"), st.unit) { u -> d { Logic.setUnit(it, u) } }
-                Text("Changes labels only. Weights you’ve already logged aren’t converted.", style = ts(13, C.muted, lineHeight = 19.5.sp))
+                Segmented(listOf(WeightUnit.KG to "kg", WeightUnit.LB to "lb"), st.unit) { u -> d { Logic.setUnit(it, u, now()) } }
+                Text("Switching converts the weights in your routines and history.", style = ts(13, C.muted, lineHeight = 19.5.sp))
             }
             Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text("BODY", style = Eyebrow)
@@ -253,7 +262,54 @@ fun ProfileScreen(s: AppState, d: Dispatch) {
                     }
                 }
             }
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("UNILATERAL EXERCISES", style = Eyebrow)
+                Segmented(listOf(Side.L to "Left first", Side.R to "Right first"), st.firstSide) { sd -> d { Logic.setFirstSide(it, sd) } }
+                Text("Order of the left and right sets on unilateral exercises.", style = ts(13, C.muted, lineHeight = 19.5.sp))
+            }
+            BackupSection(s, d)
         }
+    }
+}
+
+/** Saves everything to a file the user picks, and brings such a file back. */
+@Composable
+private fun BackupSection(s: AppState, d: Dispatch) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        val text = Backup.encode(s, now())
+        scope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                runCatching { ctx.contentResolver.openOutputStream(uri, "wt")!!.use { it.write(text.toByteArray(Charsets.UTF_8)) } }.isSuccess
+            }
+            d { Logic.toast(it, if (ok) "Backup saved" else "Couldn’t save the backup there.", now()) }
+        }
+    }
+    val import = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val backup = withContext(Dispatchers.IO) {
+                runCatching {
+                    ctx.contentResolver.openInputStream(uri)!!.use { inp ->
+                        val bytes = inp.readNBytes(Backup.MAX_BYTES + 1)
+                        if (bytes.size > Backup.MAX_BYTES) null else Backup.decode(String(bytes, Charsets.UTF_8))
+                    }
+                }.getOrNull()
+            }
+            d { Logic.askRestoreBackup(it, backup, now()) }
+        }
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text("BACKUP", style = Eyebrow)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            SecondaryButton("Export", R.drawable.ph_share_network, Modifier.weight(1f)) {
+                export.launch("gymcel-backup-${java.time.LocalDate.now()}.json")
+            }
+            SecondaryButton("Import", R.drawable.ph_download_simple, Modifier.weight(1f)) { import.launch(arrayOf("application/json", "text/*", "application/octet-stream")) }
+        }
+        Text("Export saves your routines, exercises, settings and history to a file. Import replaces everything here with such a file.", style = ts(13, C.muted, lineHeight = 19.5.sp))
     }
 }
 

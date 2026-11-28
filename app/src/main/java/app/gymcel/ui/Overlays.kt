@@ -252,7 +252,7 @@ fun ConfirmDialog(s: AppState, d: Dispatch) {
                 Text(cf.body, style = ts(14, C.text3, lineHeight = 21.sp))
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Tap({ d { Logic.confirmCancel(it) } }, Modifier.weight(1f).height(46.dp), R8, pressed = C.line2, border = line()) { Text("Cancel", style = ts(15, C.text2, W5)) }
+                Tap({ d { Logic.confirmAlt(it, now()) } }, Modifier.weight(1f).height(46.dp), R8, pressed = C.line2, border = line()) { Text(cf.alt ?: "Cancel", style = ts(15, C.text2, W5)) }
                 Tap({ d { Logic.confirmOk(it, now()) } }, Modifier.weight(1f).height(46.dp), R8, C.tint, C.tintPress, line(C.accent)) { Text(cf.ok, style = ts(15, C.accent4, W5)) }
             }
         }

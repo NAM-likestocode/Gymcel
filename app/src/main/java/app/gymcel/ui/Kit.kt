@@ -204,6 +204,6 @@ fun FitText(text: String, modifier: Modifier = Modifier, style: TextStyle, minSi
 }
 
 @Composable
-fun Text(text: androidx.compose.ui.text.AnnotatedString, modifier: Modifier = Modifier, style: TextStyle) {
-    androidx.compose.foundation.text.BasicText(text, modifier, style)
+fun Text(text: androidx.compose.ui.text.AnnotatedString, modifier: Modifier = Modifier, style: TextStyle, maxLines: Int = Int.MAX_VALUE) {
+    androidx.compose.foundation.text.BasicText(text, modifier, style, maxLines = maxLines, softWrap = maxLines != 1)
 }

@@ -51,6 +51,23 @@ class AutoFinishTest {
         assertEquals(45 * 60L, Logic.durationSec(t0, t0 + 45 * 60_000))
     }
 
+    @Test fun reopenedLongWorkoutIsntFinishedStraightAway() {
+        var s = Logic.doneSummary(Logic.finish(Logic.complete(started(), t0 + 1000), t0 + 60_000), t0 + 61_000)
+        val id = s.history.entries[0].id
+        s = Logic.saveDurEdit(Logic.durEditAdj(Logic.openDurEdit(Logic.openHistDetail(s, id)), 6 * 3600)) // 6 h 1 min
+        val later = t0 + 100 * h
+        s = Logic.reopen(s, id, later)
+        s = Logic.tick(s, later + 250)
+        assertEquals(id, s.session.active!!.histId)
+        // Ten more minutes are added to the six hours it had.
+        val done = Logic.doneSummary(Logic.finish(s, later + 600_000), later + 600_000)
+        assertEquals(6 * 3600L + 60 + 600, done.history.entries.single().durSec)
+        // Left open after reopening, it closes with the duration it had.
+        val left = Logic.tick(s, later + 6 * h)
+        assertNull(left.session.active)
+        assertEquals(6 * 3600L + 60, left.history.entries.single().durSec)
+    }
+
     @Test fun otherScreensStayPut() {
         var s = Logic.complete(started(), t0 + 1000)
         s = Logic.go(s, Screen.HISTORY)

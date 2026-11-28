@@ -55,6 +55,8 @@ import app.gymcel.domain.setNumbers
 import app.gymcel.domain.byId
 import app.gymcel.domain.fmtDate
 import app.gymcel.domain.fmtF
+import app.gymcel.domain.fmtW
+import androidx.compose.ui.text.buildAnnotatedString
 import app.gymcel.domain.hms
 import app.gymcel.domain.isCardio
 import app.gymcel.domain.kcalOf
@@ -118,6 +120,8 @@ fun HistDetailScreen(s: AppState, d: Dispatch) {
                     val pr = progress[e.exId]
                     val tappable = pr != null && pr.points.isNotEmpty()
                     val logged = !e.skipped && e.sets.any { it.done }
+                    // Today's change since last time goes right next to the number that changed.
+                    val mk = if (logged && pr != null && pr.currentPoint != null) Progress.mark(pr, e.sets.map { it.v }, e.sets.map { it.done }) else null
                     Column(
                         Modifier.fillMaxWidth().clip(R14).background(C.card2, R14).border(line(C.line2), R14)
                             .then(if (tappable) Modifier.clickable { d { Logic.openExStats(it, e.exId) } } else Modifier).padding(14.dp),
@@ -126,9 +130,17 @@ fun HistDetailScreen(s: AppState, d: Dispatch) {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text(byId(e.exId).name, style = ts(16, C.text, W5))
-                                Text(if (e.skipped) "Skipped" else "$dn sets" + (if (e.uni) " · L/R" else "") + (if (c) " · ≈ $kc kcal" else ""), style = ts(12, C.muted), maxLines = 1)
+                                Text(
+                                    buildAnnotatedString {
+                                        append(if (e.skipped) "Skipped" else "$dn sets" + (if (e.uni) " · L/R" else ""))
+                                        // Cardio over several sets changes in total minutes, which no single row shows.
+                                        if (mk != null && mk.setIndex < 0) { append(" · ${fmtW(e.sets.filter { it.done }.sumOf { it.v.min ?: 0.0 })} min"); appendDiff(mk.diff) }
+                                        if (c) append(" · ≈ $kc kcal")
+                                    },
+                                    style = ts(12, C.muted), maxLines = 1,
+                                )
                             }
-                            if (logged && pr != null && pr.currentPoint != null) DeltaChip(Progress.delta(pr), unit)
+                            if (logged && pr != null && pr.currentPoint != null) FirstTimeTag(Progress.delta(pr))
                             if (tappable) Ph(R.drawable.ph_caret_right, 14.dp, C.faint)
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -141,7 +153,8 @@ fun HistDetailScreen(s: AppState, d: Dispatch) {
                                     SetLabel(nums[i], x.side, Modifier.width(if (e.uni) 34.dp else 28.dp).alignByBaseline(), 13)
                                     fs.forEach { f ->
                                         val col = if (!x.done || (f.opt && x.v[f.k] == null)) C.faint else C.text
-                                        Text(fmtF(f, x.v[f.k]), Modifier.weight(1f).alignByBaseline(), style = ts(14, col, W5, tnum = true).copy(textAlign = TextAlign.End), maxLines = 1)
+                                        val diff = mk?.takeIf { it.setIndex == i && it.field == f.k }?.diff
+                                        NumCell(fmtF(f, x.v[f.k]), diff, Modifier.weight(1f).alignByBaseline(), ts(14, col, W5, tnum = true), diffBefore = f === fs.last())
                                     }
                                 }
                                 if (x.note.isNotEmpty()) Row(Modifier.padding(start = 34.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {

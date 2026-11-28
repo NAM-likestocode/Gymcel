@@ -34,7 +34,14 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -95,6 +102,41 @@ fun deltaText(dl: Delta, unit: String): Pair<String, Int> {
         dl.repsDiff != 0.0 -> "${signed(dl.repsDiff)} ${reps(dl.repsDiff)}" to (if (dl.repsDiff > 0) 1 else -1)
         else -> "Same as last" to 0
     }
+}
+
+/** " +1" / " −2.5" in the change colour, appended right after the number it belongs to. */
+fun AnnotatedString.Builder.appendDiff(diff: Double?) {
+    if (diff == null || diff == 0.0) return
+    withStyle(SpanStyle(color = if (diff > 0) C.accent3 else C.muted, fontWeight = W5)) { append(" " + signed(diff)) }
+}
+
+/**
+ * A right-aligned table number whose change since last time hangs beside it without moving it: after the
+ * number, spilling into the gap before the next column, or before it ([diffBefore]) in the last column.
+ */
+@Composable
+fun NumCell(text: String, diff: Double?, modifier: Modifier, style: TextStyle, diffBefore: Boolean = false) {
+    Row(modifier, horizontalArrangement = Arrangement.End) {
+        val show = diff != null && diff != 0.0
+        val ds = style.copy(color = if ((diff ?: 0.0) > 0) C.accent3 else C.muted, fontSize = style.fontSize * 0.86f)
+        if (show && diffBefore) Text(signed(diff) + " ", Modifier.alignByBaseline(), style = ds, maxLines = 1)
+        Text(text, Modifier.alignByBaseline(), style = style, maxLines = 1)
+        if (show && !diffBefore) Text(
+            " " + signed(diff),
+            // Takes no room, so the number stays under its column heading.
+            Modifier.alignByBaseline().layout { m, c ->
+                val pl = m.measure(c.copy(minWidth = 0, maxWidth = Constraints.Infinity))
+                layout(0, pl.height) { pl.place(0, 0) }
+            },
+            style = ds, maxLines = 1,
+        )
+    }
+}
+
+/** "First time" where there's nothing to compare with; changes themselves sit next to the numbers. */
+@Composable
+fun FirstTimeTag(dl: Delta?, modifier: Modifier = Modifier) {
+    if (dl == null) Text("First time", modifier, style = ts(12, C.dim, W5))
 }
 
 @Composable
