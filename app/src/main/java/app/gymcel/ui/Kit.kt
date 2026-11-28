@@ -74,6 +74,9 @@ object C {
     val primaryBg = Color(0xFF1C1D30)
     val scrim = Color(0x9908090F)
     val scrimStrong = Color(0xB308090F)
+    /** More than last time / less than last time. */
+    val up = Color(0xFFF5A3D3)
+    val down = Color(0xFFF07F7F)
     val accentA12 = Color(0x1F9184D9)
     val accentA08 = Color(0x149184D9)
 }

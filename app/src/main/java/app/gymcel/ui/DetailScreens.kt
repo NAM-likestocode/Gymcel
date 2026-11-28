@@ -132,8 +132,8 @@ fun HistDetailScreen(s: AppState, d: Dispatch) {
                     val pr = progress[e.exId]
                     val tappable = pr != null && pr.points.isNotEmpty()
                     val logged = !e.skipped && e.sets.any { it.done }
-                    // Today's change since last time goes right next to the number that changed.
-                    val mk = if (logged && pr != null && pr.currentPoint != null) Progress.mark(pr, e.sets.map { it.v }, e.sets.map { it.done }) else null
+                    // Each set's change since the same set last time goes right next to the number that changed.
+                    val diffs = remember(s.history, e, hh.id) { Progress.setDiffs(s, e, hh.dateMs, hh.id) }
                     Column(
                         Modifier.fillMaxWidth().clip(R14).background(C.card2, R14).border(line(C.line2), R14)
                             .then(if (tappable) Modifier.clickable { d { Logic.openExStats(it, e.exId) } } else Modifier).padding(14.dp),
@@ -145,8 +145,6 @@ fun HistDetailScreen(s: AppState, d: Dispatch) {
                                 Text(
                                     buildAnnotatedString {
                                         append(if (e.skipped) "Skipped" else "$dn sets" + (if (e.uni) " · L/R" else ""))
-                                        // Cardio over several sets changes in total minutes, which no single row shows.
-                                        if (mk != null && mk.setIndex < 0) { append(" · ${fmtW(e.sets.filter { it.done }.sumOf { it.v.min ?: 0.0 })} min"); appendDiff(mk.diff) }
                                         if (c) append(" · ≈ $kc kcal")
                                     },
                                     style = ts(12, C.muted), maxLines = 1,
@@ -155,18 +153,20 @@ fun HistDetailScreen(s: AppState, d: Dispatch) {
                             if (logged && pr != null && pr.currentPoint != null) FirstTimeTag(Progress.delta(pr))
                             if (tappable) Ph(R.drawable.ph_caret_right, 14.dp, C.faint)
                         }
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        // When the last column is weight or reps, it sits a little further in so "+1" fits after it.
+                        val gutter = if (fs.lastOrNull()?.k in setOf(app.gymcel.domain.FieldKey.WEIGHT, app.gymcel.domain.FieldKey.REPS)) DIFF_GUTTER else 0.dp
+                        Row(Modifier.padding(end = gutter), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text("SET", Modifier.width(if (e.uni) 34.dp else 28.dp), style = ts(10.5, C.dim, W5, 0.06.em))
                             fs.forEach { f -> Text(f.h.uppercase(), Modifier.weight(1f), style = ts(10.5, C.dim, W5, 0.06.em).copy(textAlign = TextAlign.End), maxLines = 1) }
                         }
                         e.sets.forEachIndexed { i, x ->
                             Column(Modifier.fillMaxWidth().overline().padding(vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Row(Modifier.padding(end = gutter), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     SetLabel(nums[i], x.side, Modifier.width(if (e.uni) 34.dp else 28.dp).alignByBaseline(), 13)
                                     fs.forEach { f ->
                                         val col = if (!x.done || (f.opt && x.v[f.k] == null)) C.faint else C.text
-                                        val diff = mk?.takeIf { it.setIndex == i && it.field == f.k }?.diff
-                                        NumCell(fmtF(f, x.v[f.k]), diff, Modifier.weight(1f).alignByBaseline(), ts(14, col, W5, tnum = true), diffBefore = f === fs.last())
+                                        val diff = diffs.getOrNull(i)?.get(f.k)
+                                        NumCell(fmtF(f, x.v[f.k]), diff, Modifier.weight(1f).alignByBaseline(), ts(14, col, W5, tnum = true))
                                     }
                                 }
                                 if (x.note.isNotEmpty()) Row(Modifier.padding(start = 34.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {

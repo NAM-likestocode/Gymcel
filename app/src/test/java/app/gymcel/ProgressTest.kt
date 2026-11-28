@@ -43,6 +43,43 @@ class ProgressTest {
         assertNull(mark(50.0 to 8.0))
     }
 
+    @Test fun everySetIsComparedWithTheSameSetLastTime() {
+        val s = withHistory(
+            bench("a", t0, 50.0 to 8.0, 50.0 to 7.0, 50.0 to 6.0),
+            bench("b", t0 + day, 52.5 to 8.0, 50.0 to 8.0, 50.0 to 5.0, 40.0 to 12.0),
+        )
+        val b = s.history.entries.first { it.id == "b" }
+        val d = Progress.setDiffs(s, b.exercises[0], b.dateMs, b.id)
+        assertEquals(app.gymcel.domain.SetDiff(weight = 2.5), d[0])   // heavier
+        assertEquals(app.gymcel.domain.SetDiff(reps = 1.0), d[1])     // one more rep
+        assertEquals(app.gymcel.domain.SetDiff(reps = -1.0), d[2])    // one fewer
+        assertNull(d[3])                                              // a fourth set there wasn't last time
+        // Last time without a weight written down: no "+50 kg", the reps still compare.
+        val s2 = withHistory(bench("a", t0, 0.0 to 8.0), bench("b", t0 + day, 50.0 to 9.0))
+        val b2 = s2.history.entries.first { it.id == "b" }
+        assertEquals(app.gymcel.domain.SetDiff(reps = 1.0), Progress.setDiffs(s2, b2.exercises[0], b2.dateMs, b2.id)[0])
+        // The first session has nothing before it.
+        val a0 = s.history.entries.first { it.id == "a" }
+        assertTrue(Progress.setDiffs(s, a0.exercises[0], a0.dateMs, a0.id).all { it == null })
+    }
+
+    @Test fun leftAndRightAreComparedWithTheirOwnSide() {
+        fun curl(id: String, date: Long, vararg sets: Triple<app.gymcel.domain.Side, Double, Double>) = HistoryEntry(
+            id = id, name = "Arms", dateMs = date, durSec = 600, sets = sets.size / 2, vol = 0, kcal = 0,
+            exercises = listOf(HistExercise(exId = "curl", uni = true, sets = sets.map { HistSet(v = SetValues(weight = it.second, reps = it.third), side = it.first) })),
+        )
+        val L = app.gymcel.domain.Side.L
+        val R = app.gymcel.domain.Side.R
+        val s = withHistory(
+            curl("a", t0, Triple(L, 16.0, 10.0), Triple(R, 16.0, 10.0), Triple(L, 16.0, 8.0), Triple(R, 16.0, 8.0)),
+            curl("b", t0 + day, Triple(L, 15.0, 10.0), Triple(R, 16.0, 11.0), Triple(L, 16.0, 8.0), Triple(R, 16.0, 9.0)),
+        )
+        val b = s.history.entries.first { it.id == "b" }
+        val d = Progress.setDiffs(s, b.exercises[0], b.dateMs, b.id)
+        assertEquals(listOf(-1.0, 0.0, 0.0, 0.0), d.map { it!!.weight })
+        assertEquals(listOf(0.0, 1.0, 0.0, 1.0), d.map { it!!.reps })
+    }
+
     @Test fun pointsAreOldestFirstAndUseTheHeaviestSet() {
         val s = withHistory(bench("a", t0, 45.0 to 10.0, 50.0 to 6.0), bench("b", t0 + 30 * day, 52.5 to 8.0), bench("c", t0 + 60 * day, 55.0 to 5.0))
         val p = Progress.of(s, "bench")

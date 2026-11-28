@@ -107,21 +107,20 @@ fun deltaText(dl: Delta, unit: String): Pair<String, Int> {
 /** " +1" / " −2.5" in the change colour, appended right after the number it belongs to. */
 fun AnnotatedString.Builder.appendDiff(diff: Double?) {
     if (diff == null || diff == 0.0) return
-    withStyle(SpanStyle(color = if (diff > 0) C.accent3 else C.muted, fontWeight = W5)) { append(" " + signed(diff)) }
+    withStyle(SpanStyle(color = if (diff > 0) C.up else C.down, fontWeight = W5)) { append(" " + signed(diff)) }
 }
 
 /**
- * A right-aligned table number whose change since last time hangs beside it without moving it: after the
- * number, spilling into the gap before the next column, or before it ([diffBefore]) in the last column.
+ * A right-aligned table number whose change since last time hangs after it without moving it, spilling
+ * into the gap before the next column (the table leaves room after the last one, see [DIFF_GUTTER]).
  */
 @Composable
-fun NumCell(text: String, diff: Double?, modifier: Modifier, style: TextStyle, diffBefore: Boolean = false) {
+fun NumCell(text: String, diff: Double?, modifier: Modifier, style: TextStyle) {
     Row(modifier, horizontalArrangement = Arrangement.End) {
         val show = diff != null && diff != 0.0
-        val ds = style.copy(color = if ((diff ?: 0.0) > 0) C.accent3 else C.muted, fontSize = style.fontSize * 0.86f)
-        if (show && diffBefore) Text(signed(diff) + " ", Modifier.alignByBaseline(), style = ds, maxLines = 1)
+        val ds = style.copy(color = if ((diff ?: 0.0) > 0) C.up else C.down, fontSize = style.fontSize * 0.86f)
         Text(text, Modifier.alignByBaseline(), style = style, maxLines = 1)
-        if (show && !diffBefore) Text(
+        if (show) Text(
             " " + signed(diff),
             // Takes no room, so the number stays under its column heading.
             Modifier.alignByBaseline().layout { m, c ->
@@ -132,6 +131,9 @@ fun NumCell(text: String, diff: Double?, modifier: Modifier, style: TextStyle, d
         )
     }
 }
+
+/** Room kept to the right of a table whose last column can carry a change, e.g. "8 +1". */
+val DIFF_GUTTER = 34.dp
 
 /** "First time" where there's nothing to compare with; changes themselves sit next to the numbers. */
 @Composable
@@ -146,7 +148,7 @@ fun DeltaChip(dl: Delta?, unit: String, modifier: Modifier = Modifier) {
         return
     }
     val (txt, dir) = deltaText(dl, unit)
-    val col = when (dir) { 1 -> C.accent3; -1 -> C.muted; else -> C.dim }
+    val col = when (dir) { 1 -> C.up; -1 -> C.down; else -> C.dim }
     Row(
         modifier.then(if (dir == 1) Modifier.background(C.tint, RoundedCornerShape(6.dp)) else Modifier)
             .padding(horizontal = if (dir == 1) 7.dp else 0.dp, vertical = 3.dp),
@@ -340,7 +342,7 @@ fun ExStatsSheet(s: AppState, d: Dispatch) {
                         Text(
                             if (prev == null || dv == 0.0) "" else signed(dv),
                             Modifier.width(44.dp),
-                            style = ts(12, if (dv > 0) C.accent2 else C.dim, W5, tnum = true).copy(textAlign = TextAlign.End), maxLines = 1,
+                            style = ts(12, if (dv > 0) C.up else C.down, W5, tnum = true).copy(textAlign = TextAlign.End), maxLines = 1,
                         )
                     }
                 }

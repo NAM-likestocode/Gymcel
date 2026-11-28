@@ -220,8 +220,8 @@ private fun SummaryStats(durSec: Double, sets: Int, vol: Long, k: Float, kcal: I
                         else -> "Same as last time"
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                        if (diff != 0L) Ph(if (diff > 0) R.drawable.ph_arrow_up else R.drawable.ph_arrow_down, 12.dp, if (diff > 0) C.accent2 else C.muted)
-                        Text(txt, style = ts(13, if (diff > 0) C.accent2 else C.muted, W5, tnum = true))
+                        if (diff != 0L) Ph(if (diff > 0) R.drawable.ph_arrow_up else R.drawable.ph_arrow_down, 12.dp, if (diff > 0) C.up else C.down)
+                        Text(txt, style = ts(13, if (diff > 0) C.up else C.down, W5, tnum = true))
                     }
                 }
             }

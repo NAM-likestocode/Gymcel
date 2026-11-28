@@ -39,6 +39,16 @@ data class Delta(val metric: Metric, val diff: Double, val repsDiff: Double = 0.
 /** A change since last time shown next to one number: set [setIndex]'s [field] went up or down by [diff]. */
 data class Mark(val setIndex: Int, val field: FieldKey, val diff: Double)
 
+/** How one set differs from the same set last time; 0 where nothing changed. */
+data class SetDiff(val weight: Double = 0.0, val reps: Double = 0.0, val min: Double = 0.0) {
+    operator fun get(k: FieldKey): Double? = when (k) {
+        FieldKey.WEIGHT -> weight
+        FieldKey.REPS -> reps
+        FieldKey.MIN -> min
+        else -> null
+    }
+}
+
 object Progress {
     private class Set3(val w: Double, val r: Double, val min: Double)
 
@@ -116,6 +126,35 @@ object Progress {
             dl.metric == Metric.WEIGHT && dl.repsDiff != 0.0 -> Mark(i, FieldKey.REPS, dl.repsDiff)
             dl.metric == Metric.REPS && dl.diff != 0.0 -> Mark(i, FieldKey.REPS, dl.diff)
             else -> null
+        }
+    }
+
+    /**
+     * Every set of a saved workout's exercise against the same set the time before: set 2 against set 2,
+     * 1L against 1L. The time before is the latest earlier workout ([beforeMs], not [exceptHistId]) in which
+     * the exercise was logged. Null for sets that weren't done or have no counterpart.
+     */
+    fun setDiffs(s: AppState, e: HistExercise, beforeMs: Long, exceptHistId: String?): List<SetDiff?> {
+        val none = List<SetDiff?>(e.sets.size) { null }
+        if (e.skipped) return none
+        val last = s.history.entries.filter { it.id != exceptHistId && it.dateMs <= beforeMs }.sortedByDescending { it.dateMs }
+            .firstNotNullOfOrNull { h -> h.exercises.firstOrNull { it.exId == e.exId && !it.skipped && it.sets.any { x -> x.done } } } ?: return none
+        val lastNums = setNumbers(last.sets.map { it.side })
+        // A set finds its counterpart by side and number; if last time wasn't logged per side, by number alone.
+        val sided = last.sets.any { it.side != null }
+        val nums = setNumbers(e.sets.map { it.side })
+        val cardio = isCardio(e.exId)
+        return e.sets.mapIndexed { i, x ->
+            if (!x.done) return@mapIndexed null
+            val j = last.sets.indices.firstOrNull { lastNums[it] == nums[i] && (!sided || x.side == null || last.sets[it].side == x.side) }
+            val was = j?.let { last.sets[it] }?.takeIf { it.done } ?: return@mapIndexed null
+            if (cardio) SetDiff(min = (x.v.min ?: 0.0) - (was.v.min ?: 0.0))
+            else {
+                // A set logged without a weight isn't "0 kg": comparing with it would read as +55 kg.
+                val w = x.v.weight ?: 0.0
+                val ww = was.v.weight ?: 0.0
+                SetDiff(if (w > 0 && ww > 0) w - ww else 0.0, (x.v.reps ?: 0.0) - (was.v.reps ?: 0.0))
+            }
         }
     }
 
