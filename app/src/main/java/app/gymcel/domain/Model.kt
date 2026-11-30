@@ -143,6 +143,13 @@ data class ActiveWorkout(
     val since: Long? = null,
 )
 
+/**
+ * The routine question of a workout that was finished on its own: whether the routine should take over
+ * its [exercises] (or, without a routine, become one). Kept until the user is back to answer it.
+ */
+@Serializable
+data class RoutineQuestion(val workoutId: String? = null, val name: String, val exercises: List<PlanExercise> = emptyList(), val changes: List<String> = emptyList())
+
 @Serializable
 data class RestTimer(val end: Long, val total: Int, val done: Boolean = false)
 
@@ -227,6 +234,8 @@ data class SessionData(
     val draft: Draft? = null,
     val endedAt: Long? = null,
     val histId: String? = null,
+    /** Still to be asked about a workout that finished on its own. */
+    val question: RoutineQuestion? = null,
 )
 
 // ---------- Transient UI state (not persisted) ----------
@@ -245,6 +254,8 @@ sealed interface ConfirmAction {
     data class DeleteExercise(val id: String) : ConfirmAction
     /** Saves the finished workout; [updateRoutine] also makes the routine match it (or creates one). */
     data class Finish(val updateRoutine: Boolean) : ConfirmAction
+    /** The answer to [SessionData.question]: the same choice, for a workout that is already saved. */
+    data class AnswerQuestion(val updateRoutine: Boolean) : ConfirmAction
     data object DiscardWorkout : ConfirmAction
     data class ConvertUnit(val unit: WeightUnit) : ConfirmAction
     data class RestoreBackup(val backup: BackupFile) : ConfirmAction

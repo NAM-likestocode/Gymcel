@@ -1,10 +1,14 @@
 package app.gymcel
 
+import app.gymcel.data.StoreJson
 import app.gymcel.domain.AppState
 import app.gymcel.domain.Logic
 import app.gymcel.domain.Screen
+import app.gymcel.domain.SessionData
+import app.gymcel.domain.SheetMode
 import app.gymcel.domain.StartSource
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -88,5 +92,74 @@ class AutoFinishTest {
         s = Logic.saveDurEdit(s)
         assertNull(s.ui.durEdit)
         assertEquals(3900L, s.history.entries[0].durSec)
+    }
+
+    /** Bench swapped for the dumbbell press and one set logged, then forgotten for over a day. */
+    private fun forgottenRebuilt(): AppState {
+        var s = started()
+        s = Logic.pickFromSheet(Logic.openSheet(s, SheetMode.SWAP, s.session.active!!.exercises[0].key), "db_bench")
+        return Logic.tick(Logic.complete(s, t0 + 1000), t0 + 30 * h)
+    }
+
+    private fun pushDay(s: AppState) = s.library.workouts.first { it.id == "w1" }.exercises.map { it.exId }
+
+    @Test fun forgottenRebuiltWorkoutAsksAboutTheRoutineAfterwards() {
+        val s = forgottenRebuilt()
+        assertEquals(1, s.history.entries.size) // saved without waiting for the answer
+        assertEquals(listOf("bench", "incline", "ohp", "pushdown"), pushDay(s))
+        val c = s.ui.confirm!!
+        assertEquals("Update “Push Day”?", c.title)
+        assertTrue(c.body.contains("left running") && c.body.contains("Removed: Bench Press"))
+        val updated = Logic.confirmOk(s, t0 + 31 * h)
+        assertEquals(listOf("db_bench", "incline", "ohp", "pushdown"), pushDay(updated))
+        assertNull(updated.session.question)
+        assertEquals(1, updated.history.entries.size)
+        // "Keep as it was", or closing the question, leaves the routine alone and doesn't ask again.
+        for (kept in listOf(Logic.confirmAlt(s, t0 + 31 * h), Logic.confirmCancel(s), Logic.back(s)!!)) {
+            assertEquals(listOf("bench", "incline", "ohp", "pushdown"), pushDay(kept))
+            assertNull(kept.session.question)
+            assertNull(Logic.tick(kept, t0 + 32 * h).ui.confirm)
+        }
+    }
+
+    @Test fun theQuestionSurvivesTheAppBeingClosed() {
+        val s = forgottenRebuilt()
+        val session = StoreJson.decodeFromString(SessionData.serializer(), StoreJson.encodeToString(SessionData.serializer(), s.session))
+        var again = Logic.sanitize(AppState(library = s.library, history = s.history, session = session))
+        assertNull(again.ui.confirm)
+        again = Logic.tick(again, t0 + 50 * h)
+        assertEquals("Update “Push Day”?", again.ui.confirm!!.title)
+        assertEquals(listOf("db_bench", "incline", "ohp", "pushdown"), pushDay(Logic.confirmOk(again, t0 + 50 * h)))
+        // Data saved before the question existed loads without one.
+        assertNull(StoreJson.decodeFromString(SessionData.serializer(), "{}").question)
+    }
+
+    @Test fun theQuestionWaitsForAnotherOneToBeAnswered() {
+        var s = forgottenRebuilt()
+        s = s.copy(ui = s.ui.copy(confirm = null))
+        s = Logic.askDeleteHistory(s, s.history.entries[0].id, t0 + 31 * h)
+        val other = s.ui.confirm
+        assertNotNull(other)
+        assertEquals(other, Logic.tick(s, t0 + 31 * h).ui.confirm)
+        s = Logic.tick(Logic.confirmCancel(s), t0 + 31 * h)
+        assertEquals("Update “Push Day”?", s.ui.confirm!!.title)
+    }
+
+    @Test fun forgottenWorkoutWithoutARoutineAsksToBecomeOne() {
+        var s = Logic.requestStart(AppState(library = demoLibrary()), StartSource.Empty, t0)
+        s = Logic.pickFromSheet(Logic.openSheet(s, SheetMode.ACTIVE), "bench")
+        s = Logic.tick(Logic.complete(s, t0 + 1), t0 + 6 * h)
+        assertEquals("Save as a routine?", s.ui.confirm!!.title)
+        assertTrue(s.ui.confirm!!.body.contains("left running"))
+        assertEquals(4, Logic.confirmAlt(s, t0 + 7 * h).library.workouts.size)
+        val saved = Logic.confirmOk(s, t0 + 7 * h)
+        assertEquals(5, saved.library.workouts.size)
+        assertEquals(listOf("bench"), saved.library.workouts[0].exercises.map { it.exId })
+    }
+
+    @Test fun forgottenWorkoutDoneAsPlannedAsksNothing() {
+        val s = Logic.tick(Logic.complete(started(), t0 + 1000), t0 + 30 * h)
+        assertNull(s.ui.confirm)
+        assertNull(s.session.question)
     }
 }

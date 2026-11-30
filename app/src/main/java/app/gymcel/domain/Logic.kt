@@ -109,7 +109,7 @@ object Logic {
     fun back(s: AppState): AppState? {
         val u = s.ui
         return when {
-            u.confirm != null -> s.ui { copy(confirm = null) }
+            u.confirm != null -> confirmCancel(s)
             u.exForm != null -> s.ui { copy(exForm = null) }
             u.importing != null -> s.ui { copy(importing = null) }
             u.share != null -> s.ui { copy(share = null) }
@@ -534,6 +534,7 @@ object Logic {
     /** Advances time-driven state. Returns the same instance when nothing changed. */
     fun tick(s: AppState, now: Long): AppState {
         autoFinish(s, now)?.let { return it }
+        askQuestion(s)?.let { return it }
         val r = s.session.rest ?: return s
         return when {
             !r.done && now >= r.end -> s.session { copy(rest = r.copy(done = true)) }
@@ -813,17 +814,51 @@ object Logic {
         val a = s.session.active ?: return go(s, Screen.HOME)
         if (!summaryChanged(s) || stats(s, a).sets == 0) return doneSummary(s, now)
         val w = s.library.workouts.firstOrNull { it.id == a.workoutId }
-        val c = if (w != null) Confirm(
-            "Update “${w.name}”?",
-            "Today wasn’t the routine as saved.\n" + routineChanges(s).let { ch -> ch.take(4).map { "• $it" } + listOfNotNull("• and ${ch.size - 4} more".takeIf { ch.size > 4 }) }.joinToString("\n") +
-                "\n\nUpdate the routine to match today, or keep it as it was? Your weights and reps are saved either way.",
-            "Update", ConfirmAction.Finish(true), "Keep as it was", ConfirmAction.Finish(false),
-        ) else Confirm(
-            "Save as a routine?", "Add “${a.name}” to your routines so you can start it again.",
-            "Save", ConfirmAction.Finish(true), "Not now", ConfirmAction.Finish(false),
-        )
-        return s.ui { copy(confirm = c) }
+        return s.ui { copy(confirm = routineConfirm(w, a.name, routineChanges(s), left = false)) }
     }
+
+    /**
+     * The question whether routine [w] should follow a workout built differently (without a routine:
+     * whether the workout should become one). [left] is the workout that was left running and finished
+     * on its own: it is saved already and the question comes later.
+     */
+    private fun routineConfirm(w: Routine?, name: String, changes: List<String>, left: Boolean): Confirm {
+        val yes = if (left) ConfirmAction.AnswerQuestion(true) else ConfirmAction.Finish(true)
+        val no = if (left) ConfirmAction.AnswerQuestion(false) else ConfirmAction.Finish(false)
+        if (w == null) return Confirm(
+            "Save as a routine?",
+            if (left) "“$name” was left running, so it was finished and saved. Add it to your routines so you can start it again."
+            else "Add “$name” to your routines so you can start it again.",
+            "Save", yes, "Not now", no,
+        )
+        val list = (changes.take(4).map { "• $it" } + listOfNotNull("• and ${changes.size - 4} more".takeIf { changes.size > 4 })).joinToString("") { "\n$it" }
+        return Confirm(
+            "Update “${w.name}”?",
+            (if (left) "This workout was left running, so it was finished and saved. It wasn’t the routine as saved." else "Today wasn’t the routine as saved.") + list +
+                "\n\nUpdate the routine to match ${if (left) "it" else "today"}, or keep it as it was? Your weights and reps are saved either way.",
+            "Update", yes, "Keep as it was", no,
+        )
+    }
+
+    /** Puts the question of a workout that finished on its own on screen, once nothing else is being asked. */
+    private fun askQuestion(s: AppState): AppState? {
+        val q = s.session.question ?: return null
+        if (s.ui.confirm != null) return null
+        val w = s.library.workouts.firstOrNull { it.id == q.workoutId }
+        return s.ui { copy(confirm = routineConfirm(w, q.name, q.changes, left = true)) }
+    }
+
+    /** The answer: the routine takes over the workout's exercises and sets (or is created), or stays as it is. */
+    private fun answerQuestion(s: AppState, updateRoutine: Boolean): AppState {
+        val q = s.session.question ?: return s
+        val out = s.session { copy(question = null) }
+        if (!updateRoutine || q.exercises.isEmpty()) return out
+        val ws = s.library.workouts
+        return if (ws.any { it.id == q.workoutId }) out.library { copy(workouts = ws.map { if (it.id == q.workoutId) it.copy(exercises = q.exercises) else it }) }
+        else Routine(newId(), q.name, q.exercises).let { r -> out.library { copy(workouts = listOf(r) + ws).starIfNone(r.id) } }
+    }
+
+    private fun planOf(a: ActiveWorkout) = a.exercises.map { e -> PlanExercise(exId = e.exId, rest = e.rest, uni = e.uni, sets = e.sets.map { PlanSet(v = it.v, side = it.side) }) }
 
     fun stats(s: AppState, a: ActiveWorkout): Stats {
         val st = s.library.settings
@@ -883,7 +918,9 @@ object Logic {
     /**
      * A workout left running for over 5 hours (or a summary left open that long) is finished on its own:
      * saved with a 2 hour duration (a reopened one keeps the duration it had), or dropped if nothing was
-     * logged. The routine keeps its exercises; logged weights and reps reach it as always.
+     * logged. The routine keeps its exercises; logged weights and reps reach it as always. Where "Done"
+     * would have asked whether the routine should follow, that question is kept and asked right away:
+     * it is on screen when the user is back, also after the app was closed in between.
      * Returns null when nothing needs to happen.
      */
     fun autoFinish(s: AppState, now: Long): AppState? {
@@ -893,15 +930,17 @@ object Logic {
         if (!stale) return null
         val screen = s.session.screen
         val prepared = s.session { copy(endedAt = ended ?: a.since ?: (a.start + AUTO_DURATION_SEC * 1000)) }
+        val question = if (summaryChanged(s) && stats(s, a).sets > 0) RoutineQuestion(a.workoutId, a.name, planOf(a), routineChanges(s)) else null
         val saved = doneSummary(prepared, now)
         val kept = saved.history.entries.size > s.history.entries.size || a.histId != null
         val sheet = s.ui.sheet?.takeIf { it.mode == SheetMode.DRAFT }
         return saved
-            .session { copy(screen = if (screen == Screen.ACTIVE || screen == Screen.SUMMARY) Screen.HOME else screen) }
+            .session { copy(screen = if (screen == Screen.ACTIVE || screen == Screen.SUMMARY) Screen.HOME else screen, question = question ?: this.question) }
             .ui {
                 copy(sheet = sheet, confirm = confirm?.takeIf { it.action !is ConfirmAction.Finish },
                     toast = if (kept) Toast("“${a.name}” was still running, so it was finished and saved. Change its time in History.", now) else toast)
             }
+            .let { askQuestion(it) ?: it }
     }
 
     // ---------- editing a saved workout's duration ----------
@@ -940,7 +979,7 @@ object Logic {
         val a = s.session.active ?: return go(s, Screen.HOME)
         val st = stats(s, a)
         val endedAt = s.session.endedAt ?: now
-        val ex = a.exercises.map { e -> PlanExercise(exId = e.exId, rest = e.rest, uni = e.uni, sets = e.sets.map { PlanSet(v = it.v, side = it.side) }) }
+        val ex = planOf(a)
         val hex = a.exercises.map { e -> HistExercise(exId = e.exId, rest = e.rest, skipped = e.skipped, uni = e.uni, sets = e.sets.map { HistSet(v = it.v, done = it.done, note = it.note, side = it.side) }) }
         val existing = a.histId?.let { id -> s.history.entries.firstOrNull { it.id == id } }
         val hist = HistoryEntry(
@@ -1022,7 +1061,11 @@ object Logic {
         return s.ui { copy(confirm = Confirm("Delete “${w.name}”?", "The routine will be removed. Your history stays as it is.", "Delete", ConfirmAction.DeleteRoutine(id))) }
     }
 
-    fun confirmCancel(s: AppState) = s.ui { copy(confirm = null) }
+    /** Closes the question unanswered. For one about a workout that finished on its own that means "keep as it was". */
+    fun confirmCancel(s: AppState): AppState {
+        val out = s.ui { copy(confirm = null) }
+        return if (s.ui.confirm?.action is ConfirmAction.AnswerQuestion) answerQuestion(out, false) else out
+    }
 
     /** The dialog's second button: plain "Cancel" unless the question has a second answer. */
     fun confirmAlt(s: AppState, now: Long): AppState {
@@ -1064,6 +1107,7 @@ object Logic {
             }
             is ConfirmAction.ContinueHistory -> reopen(s0, act.histId, now)
             is ConfirmAction.Finish -> doneSummary(s0, now, act.updateRoutine)
+            is ConfirmAction.AnswerQuestion -> answerQuestion(s0, act.updateRoutine)
             ConfirmAction.DiscardWorkout -> if (s0.session.active == null) s0 else s0
                 .session { copy(screen = if (screen == Screen.ACTIVE || screen == Screen.SUMMARY) Screen.HOME else screen, active = null, rest = null, endedAt = null) }
                 .ui { copy(sumT0 = null, menu = null, sheet = sheet?.takeIf { it.mode == SheetMode.DRAFT }, exStats = null, toast = Toast("Workout discarded", now)) }
